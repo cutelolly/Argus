@@ -11,6 +11,9 @@
   "monthDay": "{month} {day}",
   "monthNames": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
   "dateTime": "{date}, {time}",
+  "hatchDaysLine": "{days}d",
+  "hatchHourMinuteLine": "{hours}h {minutes}m",
+  "hatchMinuteLine": "{minutes}m",
   "range": {
     "times": "{from} – {to}",
     "dates": "{from} – {to}"

@@ -175,6 +175,7 @@
   "followUnavailableTitle": "This range is not the latest range",
   "followUnavailableBody": "The timeline currently shows a historical range instead of following live time. Click the button below to reset it to the default follow-latest 24-hour range.",
   "followReset24h": "Follow latest (24 hours)",
+  "followRightOnly": "Follow right edge only",
   "followDisabledTip": "This range is not near the latest time; click to restore follow latest",
   "machineOnly": "Machine sensors only",
   "confirmRemoveTask": "Delete all recorded activity for task {name}?",

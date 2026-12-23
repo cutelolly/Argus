@@ -362,6 +362,32 @@ fn format_hatch_span(ms: i64) -> String {
     }
 }
 
+/// Split a hatch span into two constant-width lines for the centre overlay:
+/// the day line on top and the hour/minute line below. Keeps the label box a
+/// fixed size regardless of whether the range is minutes, hours, or days.
+fn hatch_span_lines(ms: i64) -> (String, String) {
+    let seconds = (ms.max(0) / 1000) as u64;
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        (
+            tr!("format.hatchDaysLine", days = days),
+            tr!("format.hatchHourMinuteLine", hours = hours, minutes = minutes),
+        )
+    } else if hours > 0 {
+        (
+            String::new(),
+            tr!("format.hatchHourMinuteLine", hours = hours, minutes = minutes),
+        )
+    } else {
+        (
+            String::new(),
+            tr!("format.hatchMinuteLine", minutes = minutes),
+        )
+    }
+}
+
 const HOUR_MS: i64 = 3_600_000;
 
 /// Recorded days beyond which the day/hour grid is too long to scroll through;
@@ -2821,8 +2847,9 @@ impl Desktop {
                     return None;
                 };
             let text = cursor_clock(at, span_ms);
-            let long = text.len() > 12;
-            let width = if long { 104. } else { 54. };
+            // Size the pill to the text: 5.6px per tabular character at 9pt,
+            // plus 2px border and 4px horizontal padding on each side.
+            let width = (text.chars().count() as f32) * 5.6 + 12.0;
             let half = width / 2.;
             let anchor_left = f32::from(anchor_left);
             let anchor_width = f32::from(anchor_width);
@@ -3114,7 +3141,6 @@ impl Desktop {
                 range_bounds,
                 cx,
             ))
-            .child(self.overall_range_row(overview, directory_width, cx))
             .child(
                 div()
                     .relative()
@@ -3617,7 +3643,7 @@ impl Desktop {
             };
             let left = full.fraction_at(from);
             let width = (full.fraction_at(to) - left).max(0.004);
-            let label_text = format_hatch_span(to.saturating_sub(from));
+            let (day_line, hm_line) = hatch_span_lines(to.saturating_sub(from));
             let hatch_color = p.muted;
             let anchors = self.nav.anchors.clone();
             track = track.child(
@@ -3645,21 +3671,41 @@ impl Desktop {
                             .absolute()
                             .inset_0()
                             .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(0.5))
                             .px(px(2.))
                             .text_size(theme::font(8.5))
                             .font_weight(theme::LABEL_WEIGHT)
                             .font_features(theme::tabular())
                             .text_color(p.danger)
                             .whitespace_nowrap()
-                            .child(label_text),
+                            .w(px(84.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .h(px(10.))
+                                    .child(if day_line.is_empty() {
+                                        div()
+                                    } else {
+                                        div().child(day_line)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .h(px(10.))
+                                    .child(hm_line),
+                            ),
                     )
                     .child(anchor_probe(id, anchors)),
             );
         }
         if let Some(ms) = hatch_right_edge {
-            let label_text = format_hatch_span(ms);
+            let (day_line, hm_line) = hatch_span_lines(ms);
             let hatch_color = p.muted;
             let anchors = self.nav.anchors.clone();
             track = track.child(
@@ -3669,7 +3715,7 @@ impl Desktop {
                     .top(px(34.))
                     .bottom(px(2.))
                     .right(px(1.))
-                    .w(px(52.))
+                    .w(px(84.))
                     .overflow_hidden()
                     .rounded(px(4.))
                     .child(
@@ -3687,15 +3733,35 @@ impl Desktop {
                             .absolute()
                             .inset_0()
                             .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(0.5))
                             .px(px(2.))
                             .text_size(theme::font(8.5))
                             .font_weight(theme::LABEL_WEIGHT)
                             .font_features(theme::tabular())
                             .text_color(p.danger)
                             .whitespace_nowrap()
-                            .child(label_text),
+                            .w(px(84.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .h(px(10.))
+                                    .child(if day_line.is_empty() {
+                                        div()
+                                    } else {
+                                        div().child(day_line)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .h(px(10.))
+                                    .child(hm_line),
+                            ),
                     )
                     .child(anchor_probe("task-range-hatch-right", anchors)),
             );
@@ -4034,27 +4100,87 @@ impl Desktop {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_range_drag(cx)),
             );
+        let overview_for_row = overview.clone();
+        let days = self.recorded_days();
+        let overall_range_text = self.overall_window(&overview_for_row).map_or_else(
+            || label("tasksTimeline.overallUnset"),
+            |window| {
+                format!(
+                    "{} → {}",
+                    short_local(window.start_ms),
+                    short_local(window.end_ms)
+                )
+            },
+        );
+        let bounds_cell = self.tasks.overall_row_bounds.clone();
         let directory = div()
             .w(px(directory_width))
             .flex_shrink_0()
             .h(px(58.))
+            .relative()
             .flex()
-            .flex_row()
-            .items_center()
+            .flex_col()
             .pl(px(10.))
             .pr(px(6.))
             .border_r_1()
             .border_color(p.stroke)
             .bg(p.layer)
             .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_cell.set(Some(bounds));
+                        bounds
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(28.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(10.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .child(label("tasksTimeline.rangeTitle")),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(theme::font(9.5))
+                            .text_color(p.faint)
+                            .child(tr!("tasksTimeline.overallRecordDays", days = days)),
+                    )
+                    .child(self.timeline_button(
+                        "task-overall-range-open",
+                        label("tasksTimeline.overallOpen"),
+                        56.,
+                        Some(label("tasksTimeline.overallHint")),
+                        cx.listener(|this, _, _, cx| this.open_overall_picker(cx)),
+                    )),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(theme::font(10.5))
-                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_size(theme::font(9.5))
                     .text_color(p.muted)
-                    .child(label("tasksTimeline.rangeTitle")),
+                    .font_features(theme::tabular())
+                    .child(overall_range_text)
+                    .child(anchor_probe(
+                        "task-overall-range-text",
+                        self.nav.anchors.clone(),
+                    )),
             );
         let right = div()
             .relative()
@@ -4713,113 +4839,33 @@ impl Desktop {
         cx.notify();
     }
 
-    fn overall_range_row(
-        &self,
-        overview: &TaskOverview,
-        directory_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.nav.palette;
-        let days = self.recorded_days();
-        let range_text = self.overall_window(overview).map_or_else(
-            || label("tasksTimeline.overallUnset"),
-            |window| {
-                format!(
-                    "{} → {}",
-                    short_local(window.start_ms),
-                    short_local(window.end_ms)
-                )
-            },
-        );
-        let bounds_cell = self.tasks.overall_row_bounds.clone();
-        let row = div()
-            .id("task-overall-range-row")
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .border_b_1()
-            .border_color(p.stroke)
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        bounds_cell.set(Some(bounds));
-                        bounds
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(
-                div()
-                    .w(px(directory_width))
-                    .flex_shrink_0()
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .border_r_1()
-                    .border_color(p.stroke)
-                    .bg(p.layer)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(theme::font(10.5))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .text_color(p.muted)
-                            .child(label("tasksTimeline.overallTitle")),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(34.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(10.))
-                    .pr(px(scrollbar::SIZE + tasks_charts::AXIS_WIDTH))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(theme::font(10.))
-                            .text_color(p.muted)
-                            .font_features(theme::tabular())
-                            .child(range_text)
-                            .child(anchor_probe(
-                                "task-overall-range-text",
-                                self.nav.anchors.clone(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(theme::font(9.5))
-                            .text_color(p.faint)
-                            .child(tr!("tasksTimeline.overallRecordDays", days = days)),
-                    )
-                    .child(self.timeline_button(
-                        "task-overall-range-open",
-                        label("tasksTimeline.overallOpen"),
-                        64.,
-                        Some(label("tasksTimeline.overallHint")),
-                        cx.listener(|this, _, _, cx| this.open_overall_picker(cx)),
-                    )),
-            )
-            .child(anchor_probe(
-                "task-overall-range-row",
-                self.nav.anchors.clone(),
-            ));
-        row.into_any_element()
+    /// Follow only the right edge: keep the left handle's current timestamp
+    /// fixed, anchor the right handle to the live end, and switch the range
+    /// into follow-latest mode. Used by the secondary button in the
+    /// follow-unavailable notice.
+    fn reset_follow_right_only(&mut self, overview: &TaskOverview, cx: &mut Context<Self>) {
+        let anchor = Self::live_anchor(overview);
+        // Preserve the current left timestamp (from the existing timeline
+        // start), then pin the right end to the live anchor.
+        let left_ms = self
+            .tasks
+            .timeline_start
+            .or_else(|| Self::full_task_window(overview).map(|w| w.start_ms))
+            .unwrap_or(anchor.saturating_sub(24 * HOUR_MS));
+        self.tasks.selected_offsets =
+            Some((anchor.saturating_sub(left_ms), 0));
+        self.tasks.follow_now = true;
+        self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.follow_detached = false;
+        self.tasks.range_follow_latest = Some(true);
+        self.prefs.set("taskRangeFollowLatest", true);
+        self.tasks.timeline_start = Some(left_ms);
+        self.tasks.timeline_end = Some(anchor);
+        self.tasks.follow_notice = false;
+        self.tasks.overall_picker = false;
+        self.tasks.overall_picker_invalid = false;
+        self.tasks.range_picker = None;
+        cx.notify();
     }
 
     fn overall_picker_popup(
@@ -5448,6 +5494,17 @@ impl Desktop {
                             let overview =
                                 this.held.task_overview.get().cloned().unwrap_or_default();
                             this.reset_follow_24h(&overview, cx);
+                        }),
+                    ))
+                    .child(self.timeline_button(
+                        "task-follow-reset-right",
+                        label("tasksTimeline.followRightOnly"),
+                        120.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            let overview =
+                                this.held.task_overview.get().cloned().unwrap_or_default();
+                            this.reset_follow_right_only(&overview, cx);
                         }),
                     )),
             )

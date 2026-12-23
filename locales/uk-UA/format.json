@@ -11,6 +11,9 @@
   "monthDay": "{day} {month}",
   "monthNames": "січ лют бер кві тра чер лип сер вер жов лис гру",
   "dateTime": "{date}, {time}",
+  "hatchDaysLine": "{days} д",
+  "hatchHourMinuteLine": "{hours} год {minutes} хв",
+  "hatchMinuteLine": "{minutes} хв",
   "range": {
     "times": "{from} – {to}",
     "dates": "{from} – {to}"

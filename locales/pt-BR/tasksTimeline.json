@@ -175,6 +175,7 @@
   "followUnavailableTitle": "Este intervalo não é o mais recente",
   "followUnavailableBody": "A linha do tempo está exibindo um intervalo histórico e não acompanha o horário mais recente. Clique no botão abaixo para redefinir o intervalo padrão de 24 horas que acompanha o mais recente.",
   "followReset24h": "Acompanhar o mais recente (24 horas)",
+  "followRightOnly": "Seguir apenas a borda direita",
   "followDisabledTip": "Este intervalo não está próximo do horário mais recente; clique para restaurar o acompanhamento",
   "machineOnly": "Somente sensores do sistema",
   "confirmRemoveTask": "Excluir toda a atividade registrada da tarefa {name}?",

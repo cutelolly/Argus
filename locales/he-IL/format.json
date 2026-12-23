@@ -11,6 +11,9 @@
   "monthDay": "{day} {month}",
   "monthNames": "ינו׳ פבר׳ מרץ אפר׳ מאי יוני יולי אוג׳ ספט׳ אוק׳ נוב׳ דצמ׳",
   "dateTime": "{date}, {time}",
+  "hatchDaysLine": "{days} יום",
+  "hatchHourMinuteLine": "{hours} ש׳ {minutes} דק׳",
+  "hatchMinuteLine": "{minutes} דק׳",
   "range": {
     "times": "{from} – {to}",
     "dates": "{from} – {to}"

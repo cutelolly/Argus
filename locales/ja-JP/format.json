@@ -11,6 +11,9 @@
   "monthDay": "{month}月{day}日",
   "monthNames": "1 2 3 4 5 6 7 8 9 10 11 12",
   "dateTime": "{date} {time}",
+  "hatchDaysLine": "{days} 日",
+  "hatchHourMinuteLine": "{hours} 時間 {minutes} 分",
+  "hatchMinuteLine": "{minutes} 分",
   "range": {
     "times": "{from}～{to}",
     "dates": "{from}～{to}"

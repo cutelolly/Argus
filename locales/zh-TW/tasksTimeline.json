@@ -175,6 +175,7 @@
   "followUnavailableTitle": "目前時間範圍不是最新範圍",
   "followUnavailableBody": "目前時間軌顯示的是歷史記錄中的一段範圍，並未跟隨最新時間。點擊下方按鈕可將時間軌設為預設的跟隨最新時間 24 小時範圍。",
   "followReset24h": "跟隨最新時間（24 小時）",
+  "followRightOnly": "僅跟隨右端",
   "followDisabledTip": "目前範圍不在最新時間附近，點擊可恢復跟隨最新時間",
   "machineOnly": "僅整機感測器",
   "confirmRemoveTask": "確定要刪除工作 {name} 的全部記錄嗎？",

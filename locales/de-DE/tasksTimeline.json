@@ -175,6 +175,7 @@
   "followUnavailableTitle": "Dieser Zeitbereich ist nicht der aktuelle Bereich",
   "followUnavailableBody": "Die Zeitachse zeigt derzeit einen historischen Bereich und folgt nicht der aktuellen Zeit. Klicken Sie auf die Schaltfläche unten, um den Standardbereich „Aktueller Zeitpunkt, 24 Stunden“ wiederherzustellen.",
   "followReset24h": "Aktuellem Zeitpunkt folgen (24 Stunden)",
+  "followRightOnly": "Nur der rechten Kante folgen",
   "followDisabledTip": "Dieser Bereich liegt nicht nahe der aktuellen Zeit; klicken Sie, um die Verfolgung wiederherzustellen",
   "machineOnly": "Nur Systemsensoren",
   "confirmRemoveTask": "Alle aufgezeichneten Aktivitäten der Aufgabe {name} löschen?",

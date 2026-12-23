@@ -11,6 +11,9 @@
   "monthDay": "{day} {month}",
   "monthNames": "Oca Şub Mar Nis May Haz Tem Ağu Eyl Eki Kas Ara",
   "dateTime": "{date} {time}",
+  "hatchDaysLine": "{days} gün",
+  "hatchHourMinuteLine": "{hours} saat {minutes} dakika",
+  "hatchMinuteLine": "{minutes} dakika",
   "range": {
     "times": "{from} – {to}",
     "dates": "{from} – {to}"

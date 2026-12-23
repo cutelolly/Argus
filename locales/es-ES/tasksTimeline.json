@@ -175,6 +175,7 @@
   "followUnavailableTitle": "Este rango no es el más reciente",
   "followUnavailableBody": "La línea de tiempo muestra actualmente un rango histórico y no sigue la hora más reciente. Haz clic en el botón de abajo para restablecer el rango predeterminado de 24 horas que sigue lo más reciente.",
   "followReset24h": "Seguir lo más reciente (24 horas)",
+  "followRightOnly": "Solo seguir el borde derecho",
   "followDisabledTip": "Este rango no está cerca de la hora más reciente; haz clic para restaurar el seguimiento",
   "machineOnly": "Solo sensores del equipo",
   "confirmRemoveTask": "¿Eliminar toda la actividad registrada de la tarea {name}?",
