@@ -3683,12 +3683,14 @@ impl Desktop {
                     .child(anchor_probe("task-range-hatch-right", anchors)),
             );
         }
+        let span_text = format_hatch_span(selected.end_ms.saturating_sub(selected.start_ms));
         let selection = div()
             .absolute()
             .top(px(34.))
             .bottom(px(2.))
             .left(relative(start_frac))
             .w(relative((end_frac - start_frac).max(0.004)))
+            .overflow_hidden()
             .rounded(px(5.))
             .border_1()
             .border_color(p.ink.opacity(0.46))
@@ -3701,6 +3703,21 @@ impl Desktop {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(p.accent.opacity(0.35)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(4.))
+                    .text_size(theme::font(9.5))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .font_features(theme::tabular())
+                    .text_color(p.ink.opacity(0.72))
+                    .whitespace_nowrap()
+                    .child(span_text),
             );
         track = track.child(selection);
         let grip_bounds = bounds.clone();
