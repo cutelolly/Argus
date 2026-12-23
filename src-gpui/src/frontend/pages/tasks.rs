@@ -438,11 +438,6 @@ fn slot_for_offset(slots: u32, offset_ms: i64, is_start: bool) -> u32 {
     }
 }
 
-fn short_local(at: i64) -> String {
-    let (date, time) = chip_lines(at);
-    format!("{date} {time}")
-}
-
 fn local_parts(at: i64) -> Option<(i32, u8, u8, u8, u8, u8)> {
     let value = time::OffsetDateTime::from_unix_timestamp(at.div_euclid(1000)).ok()?;
     let offset = time::UtcOffset::local_offset_at(value).unwrap_or(time::UtcOffset::UTC);
@@ -4175,16 +4170,20 @@ impl Desktop {
             );
         let overview_for_row = overview.clone();
         let days = self.recorded_days();
-        let overall_range_text = self.overall_window(&overview_for_row).map_or_else(
-            || label("tasksTimeline.overallUnset"),
-            |window| {
-                format!(
-                    "{} → {}",
-                    short_local(window.start_ms),
-                    short_local(window.end_ms)
-                )
-            },
-        );
+        // Two-line overall range: date line on top, time line below, matching
+        // the range handle chips on the right.
+        let overall_lines: Option<(String, String)> =
+            self.overall_window(&overview_for_row).map_or_else(
+                || None,
+                |window| {
+                    let (start_date, start_time) = chip_lines(window.start_ms);
+                    let (end_date, end_time) = chip_lines(window.end_ms);
+                    Some((
+                        format!("{start_date} → {end_date}"),
+                        format!("{start_time} → {end_time}"),
+                    ))
+                },
+            );
         let bounds_cell = self.tasks.overall_row_bounds.clone();
         let directory = div()
             .w(px(directory_width))
@@ -4270,12 +4269,28 @@ impl Desktop {
                     .absolute()
                     .left(px(10.))
                     .right(px(6.))
-                    .top(px(58.))
-                    .truncate()
+                    .top(px(56.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(0.))
                     .text_size(theme::font(9.5))
                     .text_color(p.muted)
                     .font_features(theme::tabular())
-                    .child(overall_range_text)
+                    .line_height(px(10.))
+                    .child(if let Some((date_line, time_line)) = overall_lines {
+                        div()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(theme::font(8.5))
+                                    .text_color(p.faint)
+                                    .child(date_line),
+                            )
+                            .child(div().child(time_line))
+                            .into_any_element()
+                    } else {
+                        div().child(label("tasksTimeline.overallUnset")).into_any_element()
+                    })
                     .child(anchor_probe(
                         "task-overall-range-text",
                         self.nav.anchors.clone(),
