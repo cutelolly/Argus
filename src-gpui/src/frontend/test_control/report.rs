@@ -611,9 +611,9 @@ impl Desktop {
             close(f32::from(handle.center().x), target)
         };
         let follow_available = overview.is_some_and(|overview| self.follow_available(overview));
-        let (hatch_left, hatch_right) = overview
+        let (hatch_left, hatch_right, hatch_right_edge) = overview
             .map(|overview| self.range_hatches(overview))
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, None));
         let hatch_json = |range: Option<(i64, i64)>| match range {
             Some((from, to)) => json!({
                 "visible": true,
@@ -623,6 +623,16 @@ impl Desktop {
                 "text": Desktop::hatch_text(to.saturating_sub(from)),
             }),
             None => json!({"visible": false}),
+        };
+        let right_hatch = match (hatch_right, hatch_right_edge) {
+            (Some(range), _) => hatch_json(Some(range)),
+            (None, Some(ms)) => json!({
+                "visible": true,
+                "edge": true,
+                "durationMs": ms,
+                "text": Desktop::hatch_text(ms),
+            }),
+            (None, None) => hatch_json(None),
         };
         let slots = Desktop::overall_slot_count_for(self.recorded_days());
         let anchor = overview.map_or(0, Desktop::live_anchor);
@@ -690,7 +700,7 @@ impl Desktop {
             },
             "rangeHatches": {
                 "left": hatch_json(hatch_left),
-                "right": hatch_json(hatch_right),
+                "right": right_hatch,
                 "leftRect": rect("task-range-hatch-left"),
                 "rightRect": rect("task-range-hatch-right"),
             },

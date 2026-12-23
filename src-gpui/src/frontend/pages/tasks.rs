@@ -47,6 +47,8 @@ pub(in crate::frontend) struct RangeDrag {
     end_ms: i64,
     /// The window was following live time when the drag began.
     was_following: bool,
+    /// Whether the drag changed the selected range.
+    moved: bool,
 }
 
 /// A drag of the directory column's right-hand splitter.
@@ -1436,11 +1438,9 @@ impl Desktop {
             let bounds = TimeWindow::new(anchor.saturating_sub(horizon), anchor);
             return Some(TimeWindow::new(start, end).clamped_within(&bounds));
         }
-        const DAY_MS: i64 = 24 * HOUR_MS;
-        if full.span_ms() <= DAY_MS {
-            return Some(full);
-        }
-        Some(TimeWindow::new(anchor.saturating_sub(DAY_MS), anchor).clamped_within(&full))
+        // Default: the whole recorded extent, so "all records" and auto mode
+        // keep their meaning; the picker narrows it on demand.
+        Some(full)
     }
 
     fn sync_relative_windows(&mut self, overview: &TaskOverview) {
@@ -1479,9 +1479,9 @@ impl Desktop {
     pub(in crate::frontend) fn range_hatches(
         &self,
         overview: &TaskOverview,
-    ) -> (Option<(i64, i64)>, Option<(i64, i64)>) {
+    ) -> (Option<(i64, i64)>, Option<(i64, i64)>, Option<i64>) {
         let Some(overall) = self.overall_window(overview) else {
-            return (None, None);
+            return (None, None, None);
         };
         let selected = self
             .timeline_window(overview)
@@ -1491,23 +1491,29 @@ impl Desktop {
         let earliest = Self::recorded_extent(overview)
             .map(|(start, _)| start)
             .unwrap_or(latest);
-        let left = (selected.start_ms < earliest.saturating_sub(3_600_000))
+        let live_start = earliest.saturating_sub(HOUR_MS);
+        let left = (selected.start_ms < live_start)
             .then(|| {
                 (
                     selected.start_ms.max(overall.start_ms),
-                    earliest.min(overall.end_ms),
+                    live_start.min(overall.end_ms),
                 )
             })
             .filter(|(start, end)| end > start);
-        let right = (selected.end_ms < latest.saturating_sub(3_600_000))
+        let live_end = latest.saturating_sub(HOUR_MS);
+        let right = (selected.end_ms < live_end)
             .then(|| {
                 (
                     selected.end_ms.max(overall.start_ms),
-                    latest.saturating_sub(3_600_000).min(overall.end_ms),
+                    live_end.min(overall.end_ms),
                 )
             })
             .filter(|(start, end)| end > start);
-        (left, right)
+        // When the whole track ends before the live window there is no room
+        // inside the overall range to fill; mark a short strip at its right edge.
+        let right_edge = (right.is_none() && overall.end_ms < live_end)
+            .then(|| live_end.saturating_sub(overall.end_ms));
+        (left, right, right_edge)
     }
 
     fn zoom_timeline(&mut self, factor: f64, overview: &TaskOverview, cx: &mut Context<Self>) {
@@ -1520,13 +1526,18 @@ impl Desktop {
             window.start_ms.saturating_add(window.span_ms() / 2)
         };
         let zoomed = window.zoomed(factor, focus);
-        let zoomed =
-            self.overall_window(overview).map_or(zoomed, |bounds| zoomed.clamped_within(&bounds));
+        let (zoomed, bounds) = match self.overall_window(overview) {
+            Some(bounds) => (zoomed.clamped_within(&bounds), Some(bounds)),
+            None => (zoomed, None),
+        };
         self.tasks.timeline_start = Some(zoomed.start_ms);
         self.tasks.timeline_end = Some(zoomed.end_ms);
         self.tasks.follow_now = false;
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.selected_offsets = None;
+        if let Some(bounds) = bounds {
+            self.tasks.follow_detached = zoomed.end_ms < bounds.end_ms.saturating_sub(1);
+        }
         cx.notify();
     }
 
@@ -1536,13 +1547,18 @@ impl Desktop {
         };
         let delta = direction.saturating_mul(window.span_ms() / 4);
         let panned = window.panned(delta);
-        let panned =
-            self.overall_window(overview).map_or(panned, |bounds| panned.clamped_within(&bounds));
+        let (panned, bounds) = match self.overall_window(overview) {
+            Some(bounds) => (panned.clamped_within(&bounds), Some(bounds)),
+            None => (panned, None),
+        };
         self.tasks.timeline_start = Some(panned.start_ms);
         self.tasks.timeline_end = Some(panned.end_ms);
         self.tasks.follow_now = false;
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.selected_offsets = None;
+        if let Some(bounds) = bounds {
+            self.tasks.follow_detached = panned.end_ms < bounds.end_ms.saturating_sub(1);
+        }
         cx.notify();
     }
 
@@ -1731,6 +1747,8 @@ impl Desktop {
             start_ms,
             end_ms,
             was_following: self.tasks.follow_now,
+            // Pressing to box-select already replaces the range.
+            moved: kind == RangeDragKind::Select,
         });
         self.tasks.timeline_start = Some(start_ms);
         self.tasks.timeline_end = Some(end_ms);
@@ -1754,7 +1772,7 @@ impl Desktop {
         snap_points: &[i64],
         cx: &mut Context<Self>,
     ) {
-        let Some(drag) = self.tasks.range_drag else {
+        let Some(mut drag) = self.tasks.range_drag else {
             return;
         };
         let Some(bounds) = bounds else {
@@ -1826,6 +1844,8 @@ impl Desktop {
                 self.tasks.range_follow_latest = Some(false);
                 self.prefs.set("taskRangeFollowLatest", false);
             }
+            drag.moved = true;
+            self.tasks.range_drag = Some(drag);
             cx.notify();
         } else {
             let detached = end < full.end_ms.saturating_sub(1);
@@ -1841,7 +1861,14 @@ impl Desktop {
     /// Finishes a range drag; releasing the right handle at the latest edge
     /// leaves the window at that range instead of following live time.
     fn end_range_drag(&mut self, cx: &mut Context<Self>) {
-        if self.tasks.range_drag.take().is_some() {
+        if let Some(drag) = self.tasks.range_drag.take() {
+            // A press that never moved the range must not interrupt following.
+            if drag.was_following
+                && !drag.moved
+                && self.tasks.range_follow_latest != Some(false)
+            {
+                self.tasks.follow_now = true;
+            }
             cx.notify();
         }
     }
@@ -3563,7 +3590,7 @@ impl Desktop {
                 .border_1()
                 .border_color(p.stroke_strong.opacity(0.7)),
         );
-        let (hatch_left, hatch_right) = self.range_hatches(overview);
+        let (hatch_left, hatch_right, hatch_right_edge) = self.range_hatches(overview);
         for (id, range) in [
             ("task-range-hatch-left", hatch_left),
             ("task-range-hatch-right", hatch_right),
@@ -3612,6 +3639,48 @@ impl Desktop {
                             .child(label_text),
                     )
                     .child(anchor_probe(id, anchors)),
+            );
+        }
+        if let Some(ms) = hatch_right_edge {
+            let label_text = format_hatch_span(ms);
+            let hatch_color = p.muted;
+            let anchors = self.nav.anchors.clone();
+            track = track.child(
+                div()
+                    .id("task-range-hatch-right")
+                    .absolute()
+                    .top(px(34.))
+                    .bottom(px(2.))
+                    .right(px(1.))
+                    .w(px(52.))
+                    .overflow_hidden()
+                    .rounded(px(4.))
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                paint_diagonal_hatch(window, bounds, hatch_color);
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(2.))
+                            .text_size(theme::font(8.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .font_features(theme::tabular())
+                            .text_color(p.danger)
+                            .whitespace_nowrap()
+                            .child(label_text),
+                    )
+                    .child(anchor_probe("task-range-hatch-right", anchors)),
             );
         }
         let selection = div()
@@ -5284,6 +5353,8 @@ impl Desktop {
                             .clamped_within(&full);
                         this.tasks.timeline_start = Some(current.start_ms);
                         this.tasks.timeline_end = Some(current.end_ms);
+                        this.tasks.follow_detached =
+                            current.end_ms < full.end_ms.saturating_sub(1);
                     }
                     this.tasks.range_mode = TaskRangeMode::Manual;
                     this.tasks.follow_now = false;
