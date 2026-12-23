@@ -8,6 +8,7 @@ mod device_ops;
 mod diagnostics;
 mod disk;
 pub mod driver;
+mod file_io;
 pub mod folder;
 mod handles;
 mod holders;
@@ -36,7 +37,7 @@ mod util;
 mod verified;
 
 pub use admin::AdminError;
-pub use background::{NetworkClient, RuleRunner};
+pub use background::{FileClient, NetworkClient, RuleRunner};
 pub use device_ops::{
     install_driver, remove_device, rescan_devices, rollback_driver, set_device_state,
     set_wake_armed,
@@ -44,6 +45,7 @@ pub use device_ops::{
 pub use diagnostics::ServiceDiagnostics;
 pub use disk::DiskClient;
 pub use driver::{DriverError, ForeignDriverReason};
+pub use file_io::{FileFrame, FileStreamEvent};
 pub use install::{
     Damage, ManageServiceAction, RepairAction, ServiceState, ServiceStatus, manage, status,
 };

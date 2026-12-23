@@ -169,5 +169,15 @@
     "networkTotal": "網路收發總量",
     "cpuEnergy": "CPU 估算能耗",
     "gpuEnergy": "GPU 估算能耗"
+  },
+  "fileActivity": "檔案活動",
+  "fileActivityHint": "將滑鼠移到時間軌進度條上查看該程序編輯、新增或刪除的檔案",
+  "fileActivityNone": "尚未記錄到檔案變更",
+  "fileScrollEarlier": "向左檢視檔案",
+  "fileScrollLater": "向右檢視檔案",
+  "fileKind": {
+    "edit": "編輯",
+    "add": "新增",
+    "delete": "刪除"
   }
 }

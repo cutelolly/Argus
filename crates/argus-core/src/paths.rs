@@ -140,6 +140,18 @@ impl PathResolver {
             .sort_by_key(|(dev, _)| std::cmp::Reverse(dev.len()));
     }
 
+    /// Maps an NT path, refreshing the drive table once if the volume is new.
+    pub(crate) fn dos_path_fresh(&mut self, nt: &str) -> Option<String> {
+        if let Some(path) = self.to_dos(nt) {
+            return Some(path);
+        }
+        if self.refreshed_at.elapsed() > REFRESH_COOLDOWN {
+            self.refresh_devices();
+            return self.to_dos(nt);
+        }
+        None
+    }
+
     pub(crate) fn to_dos(&self, nt: &str) -> Option<String> {
         if let Some(rest) = strip_prefix_ci(nt, r"\??\UNC\") {
             return Some(format!(r"\\{rest}"));

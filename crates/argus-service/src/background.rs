@@ -13,10 +13,10 @@ use argus_core::process::ProcessRow;
 use argus_core::rules::{self, ProcessRule, RuleEngine, RuleStats};
 use argus_core::{ProcessBirthMs, Snapshot};
 
-use crate::NetworkFrame;
 use crate::poller::HostSnapshotPoller;
 use crate::protocol::ApplyRuleOp;
 use crate::util::Handle;
+use crate::{FileFrame, FileStreamEvent, NetworkFrame};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -502,12 +502,139 @@ impl NetworkClient {
     }
 }
 
+/// Pulls the service's recent file changes and keeps only entries the host has
+/// not seen yet. Triggered by the sampler; never blocks the caller.
+pub struct FileClient {
+    poller: HostSnapshotPoller<Option<Arc<FileFrame>>>,
+    epoch: String,
+    last_seq: u64,
+}
+
+impl FileClient {
+    pub fn spawn() -> Self {
+        Self::with_reader(move || {
+            let (_, frame) = crate::util::stage(
+                "file snapshot request",
+                crate::service().call_with_pid(
+                    crate::PIPE_NAME,
+                    crate::protocol::FileSnapshotOp,
+                    TIMEOUT,
+                ),
+            )
+            .ok()??;
+            frame
+        })
+    }
+
+    fn with_reader(mut read: impl FnMut() -> Option<FileFrame> + Send + 'static) -> Self {
+        Self {
+            poller: HostSnapshotPoller::spawn_triggered("argus-files-client", move || {
+                read().map(Arc::new)
+            }),
+            epoch: String::new(),
+            last_seq: 0,
+        }
+    }
+
+    /// Returns changes newer than the previous call. `now_ms` anchors event
+    /// times to the snapshot clock; `active` gates requests while no task is
+    /// recording, so the service can close the kernel session when idle.
+    pub fn poll(&mut self, now_ms: i64, active: bool) -> Vec<FileStreamEvent> {
+        if !active {
+            return Vec::new();
+        }
+        let cached = self
+            .poller
+            .poll_latest()
+            .filter(|cached| cached.received.elapsed() <= TIMEOUT * 2)
+            .cloned();
+        self.poller.trigger();
+        let Some(frame) = cached.and_then(|cached| cached.value.clone()) else {
+            return Vec::new();
+        };
+        self.ingest(&frame, now_ms)
+    }
+
+    fn ingest(&mut self, frame: &FileFrame, now_ms: i64) -> Vec<FileStreamEvent> {
+        if frame.epoch != self.epoch {
+            self.epoch = frame.epoch.clone();
+            self.last_seq = 0;
+        }
+        let mut events = Vec::new();
+        for (seq, pid, elapsed_us, kind, path) in &frame.events {
+            if *seq <= self.last_seq {
+                continue;
+            }
+            self.last_seq = self.last_seq.max(*seq);
+            let Some(kind) = argus_core::file_process::FileChangeKind::from_code(*kind) else {
+                continue;
+            };
+            let lag_ms = frame.elapsed_us.saturating_sub(*elapsed_us) / 1000;
+            let at = now_ms.saturating_sub(lag_ms.min(60_000) as i64);
+            events.push(FileStreamEvent {
+                pid: *pid,
+                at,
+                kind,
+                path: path.clone(),
+            });
+        }
+        events
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use argus_core::actions::Priority;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc;
+
+    #[test]
+    fn file_client_delivers_only_unseen_changes_and_maps_event_time() {
+        use argus_core::file_process::FileChangeKind;
+        let mut client = FileClient::with_reader(|| None);
+        // Inactive polls neither trigger requests nor return events.
+        assert!(client.poll(10_000, false).is_empty());
+
+        let first_frame = FileFrame {
+            epoch: "e1".into(),
+            elapsed_us: 5_000_000,
+            events: vec![
+                (1, 42, 4_000_000, 0, r"C:\Work\main.rs".into()),
+                (2, 42, 4_500_000, 2, r"C:\Work\old.rs".into()),
+            ],
+        };
+        let first = client.ingest(&first_frame, 10_000);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].kind, FileChangeKind::Edit);
+        assert_eq!(first[0].at, 9_000);
+        assert_eq!(first[1].kind, FileChangeKind::Delete);
+        assert_eq!(first[1].at, 9_500);
+
+        let second_frame = FileFrame {
+            epoch: "e1".into(),
+            elapsed_us: 6_000_000,
+            events: vec![
+                (2, 42, 4_500_000, 2, r"C:\Work\old.rs".into()),
+                (3, 42, 5_500_000, 1, r"C:\Work\new.rs".into()),
+            ],
+        };
+        let second = client.ingest(&second_frame, 11_000);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].path, r"C:\Work\new.rs");
+        assert_eq!(second[0].at, 10_500);
+
+        // A new service session starts its sequence again.
+        let third_frame = FileFrame {
+            epoch: "e2".into(),
+            elapsed_us: 100_000,
+            events: vec![(1, 7, 50_000, 0, r"C:\Work\again.rs".into())],
+        };
+        let third = client.ingest(&third_frame, 20_000);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].pid, 7);
+        assert_eq!(third[0].at, 19_950);
+    }
 
     fn rule(id: &str) -> ProcessRule {
         ProcessRule {

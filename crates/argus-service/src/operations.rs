@@ -12,6 +12,7 @@ use crate::protocol::{Operation, Reply};
 pub(crate) struct Context {
     services: ServiceCatalog,
     network: crate::network::NetworkMonitor,
+    files: crate::file_io::FileMonitor,
     sensors: crate::sensors::SensorMonitor,
     disk: crate::disk::DiskMonitor,
 }
@@ -21,6 +22,7 @@ impl Context {
         Self {
             services: ServiceCatalog::default(),
             network: crate::network::NetworkMonitor::spawn(),
+            files: crate::file_io::FileMonitor::spawn(),
             sensors: crate::sensors::SensorMonitor::spawn(),
             disk: crate::disk::DiskMonitor::new(),
         }
@@ -28,6 +30,7 @@ impl Context {
 
     pub fn shutdown(&self) {
         self.network.shutdown();
+        self.files.shutdown();
         self.sensors.shutdown();
         self.disk.shutdown();
     }
@@ -37,6 +40,7 @@ impl Context {
         Self {
             services: ServiceCatalog::default(),
             network: crate::network::NetworkMonitor::disabled(),
+            files: crate::file_io::FileMonitor::disabled(),
             sensors: crate::sensors::SensorMonitor::disabled(),
             disk: crate::disk::DiskMonitor::disabled(),
         }
@@ -51,6 +55,7 @@ impl Context {
         Self {
             services: ServiceCatalog::default(),
             network,
+            files: crate::file_io::FileMonitor::disabled(),
             sensors,
             disk,
         }
@@ -83,6 +88,7 @@ pub fn execute(operation: Operation, context: &Context, client_pid: u32) -> Repl
             return Reply::Handles(crate::handles::scan_local(paths));
         }
         Operation::NetworkSnapshot => return Reply::Network(context.network.snapshot()),
+        Operation::FileSnapshot => return Reply::Files(context.files.snapshot()),
         Operation::MemorySnapshot {} => return Reply::Memory(context.sensors.memory()),
         Operation::SensorSnapshot {} => {
             let mut frame = context.sensors.snapshot();

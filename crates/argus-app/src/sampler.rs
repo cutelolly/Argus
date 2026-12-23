@@ -12,6 +12,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::channel::Channel;
+#[cfg(windows)]
+use crate::tasks_timeline::TaskFileKind;
 use crate::tasks_timeline::TaskTimeline;
 #[cfg(windows)]
 use argus_core::Collector;
@@ -23,7 +25,7 @@ use argus_core::history::HistoryRecorder;
 use argus_core::power::PowerTracker;
 use argus_core::watch::{WatchAction, WatchError, WatchRecorder, WatchView};
 #[cfg(windows)]
-use argus_service::{DiskClient, NetworkClient, RuleRunner, SensorClient};
+use argus_service::{DiskClient, FileClient, NetworkClient, RuleRunner, SensorClient};
 
 /// Shortest window over which CPU percentages are still meaningful.
 #[cfg(any(windows, test))]
@@ -534,6 +536,7 @@ impl Sampler {
                 argus_core::privilege::lower_current_thread_priority();
                 let mut collector = make_collector();
                 let mut network = NetworkClient::spawn();
+                let mut files = FileClient::spawn();
                 let mut disk = DiskClient::spawn();
                 let mut sensors = SensorClient::spawn();
                 let mut power = PowerTracker::default();
@@ -765,10 +768,27 @@ impl Sampler {
                             "recording interrupted",
                         );
                     }
+                    let file_events: Vec<(u32, i64, TaskFileKind, String)> = files
+                        .poll(snapshot.timestamp, task_recording)
+                        .into_iter()
+                        .map(|event| {
+                            let kind = match event.kind {
+                                argus_core::file_process::FileChangeKind::Edit => {
+                                    TaskFileKind::Edit
+                                }
+                                argus_core::file_process::FileChangeKind::Add => TaskFileKind::Add,
+                                argus_core::file_process::FileChangeKind::Delete => {
+                                    TaskFileKind::Delete
+                                }
+                            };
+                            (event.pid, event.at, kind, event.path)
+                        })
+                        .collect();
                     if let Some(tasks) = &tasks
                         && let Ok(mut timeline) = tasks.lock()
                     {
                         timeline.observe(&snapshot);
+                        timeline.observe_file_events(&snapshot, &file_events);
                     }
                     SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let pid = std::process::id();

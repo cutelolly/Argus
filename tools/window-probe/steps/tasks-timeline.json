@@ -130,7 +130,59 @@
                     "estimatedCpuJoules": 200000,
                     "estimatedGpuJoules": 32000,
                     "cpuEnergyMeasured": true,
-                    "gpuEnergyMeasured": true
+                    "gpuEnergyMeasured": true,
+                    "fileEvents": [
+                      {
+                        "at": 1796365900000,
+                        "path": "C:\\Work\\Contoso\\mesh\\solver-core.rs",
+                        "kind": "edit"
+                      },
+                      {
+                        "at": 1796366010000,
+                        "path": "C:\\Work\\Contoso\\mesh\\new-patch.rs",
+                        "kind": "add"
+                      },
+                      {
+                        "at": 1796366120000,
+                        "path": "C:\\Work\\Contoso\\reports\\figure-01.png",
+                        "kind": "add"
+                      },
+                      {
+                        "at": 1796366240000,
+                        "path": "C:\\Work\\Contoso\\mesh\\legacy-grid.rs",
+                        "kind": "delete"
+                      },
+                      {
+                        "at": 1796366360000,
+                        "path": "C:\\Work\\Contoso\\mesh\\boundary.cpp",
+                        "kind": "edit"
+                      },
+                      {
+                        "at": 1796366510000,
+                        "path": "C:\\Work\\Contoso\\config\\solver.toml",
+                        "kind": "edit"
+                      },
+                      {
+                        "at": 1796366650000,
+                        "path": "C:\\Work\\Contoso\\build\\output.log",
+                        "kind": "add"
+                      },
+                      {
+                        "at": 1796366790000,
+                        "path": "C:\\Work\\Contoso\\temp\\cache.tmp",
+                        "kind": "delete"
+                      },
+                      {
+                        "at": 1796366920000,
+                        "path": "C:\\Work\\Contoso\\reports\\summary.md",
+                        "kind": "edit"
+                      },
+                      {
+                        "at": 1796367060000,
+                        "path": "C:\\Work\\Contoso\\old\\results.csv",
+                        "kind": "delete"
+                      }
+                    ]
                   }
                 ],
                 "resources": {
@@ -184,7 +236,24 @@
                     "lastSeen": 1796367625000,
                     "explicit": true,
                     "cpuMs": 183400,
-                    "memoryPeakBytes": 1073741824
+                    "memoryPeakBytes": 1073741824,
+                    "fileEvents": [
+                      {
+                        "at": 1796366000000,
+                        "path": "C:\\Users\\Public\\Documents\\Contoso Chat\\conversation.json",
+                        "kind": "edit"
+                      },
+                      {
+                        "at": 1796366100000,
+                        "path": "C:\\Users\\Public\\Documents\\Contoso Chat\\attachment-notes.md",
+                        "kind": "add"
+                      },
+                      {
+                        "at": 1796366200000,
+                        "path": "C:\\Users\\Public\\Documents\\Contoso Chat\\old-draft.txt",
+                        "kind": "delete"
+                      }
+                    ]
                   }
                 ],
                 "resources": {
@@ -2558,7 +2627,11 @@
       },
       "capture": "active",
       "inspect": "layout",
-      "label": "active-overview"
+      "label": "active-overview",
+      "expect": {
+        "tasksTimeline.timelineLogos.tasks": 4,
+        "tasksTimeline.timelineLogos.processes": 1
+      }
     },
     {
       "control": {
@@ -2692,7 +2765,15 @@
       },
       "capture": "hover-task",
       "inspect": "layout",
-      "label": "hover-task"
+      "label": "hover-task",
+      "expect": {
+        "tasksTimeline.fileStrip.visible": true,
+        "tasksTimeline.fileStrip.count": 3,
+        "tasksTimeline.fileStrip.anchored": 3,
+        "tasksTimeline.fileStrip.items.edit": 1,
+        "tasksTimeline.fileStrip.items.add": 1,
+        "tasksTimeline.fileStrip.items.delete": 1
+      }
     },
     {
       "control": {
@@ -2702,7 +2783,46 @@
           "fraction": [0.5, 0.5]
         }
       },
-      "capture": "hover-process"
+      "capture": "hover-process",
+      "expect": {
+        "tasksTimeline.fileStrip.visible": true,
+        "tasksTimeline.fileStrip.count": 10,
+        "tasksTimeline.fileStrip.anchored": 10,
+        "tasksTimeline.fileStrip.items.edit": 4,
+        "tasksTimeline.fileStrip.items.add": 3,
+        "tasksTimeline.fileStrip.items.delete": 3,
+        "tasksTimeline.fileStrip.scrollable": true,
+        "tasksTimeline.fileStrip.scrolled": false
+      },
+      "inspect": "layout"
+    },
+    {
+      "control": {
+        "clickAnchor": "task-file-strip-next",
+        "pointerOutside": true
+      },
+      "capture": "file-strip-scrolled",
+      "inspect": "layout",
+      "label": "file-strip-scrolled",
+      "expect": {
+        "tasksTimeline.fileStrip.visible": true,
+        "tasksTimeline.fileStrip.count": 10,
+        "tasksTimeline.fileStrip.scrollable": true,
+        "tasksTimeline.fileStrip.scrolled": true
+      }
+    },
+    {
+      "control": {
+        "clickAnchor": "task-file-strip-prev",
+        "pointerOutside": true
+      },
+      "capture": "file-strip-scrolled-back",
+      "inspect": "layout",
+      "label": "file-strip-scrolled-back",
+      "expect": {
+        "tasksTimeline.fileStrip.visible": true,
+        "tasksTimeline.fileStrip.scrolled": false
+      }
     },
     {
       "control": {

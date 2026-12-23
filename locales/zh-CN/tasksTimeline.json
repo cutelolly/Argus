@@ -169,5 +169,15 @@
     "networkTotal": "网络收发总量",
     "cpuEnergy": "CPU 估算能耗",
     "gpuEnergy": "GPU 估算能耗"
+  },
+  "fileActivity": "文件活动",
+  "fileActivityHint": "将鼠标移到时间轨进度条上查看该进程编辑、添加或删除的文件",
+  "fileActivityNone": "暂未记录到文件变更",
+  "fileScrollEarlier": "向左查看文件",
+  "fileScrollLater": "向右查看文件",
+  "fileKind": {
+    "edit": "编辑",
+    "add": "添加",
+    "delete": "删除"
   }
 }

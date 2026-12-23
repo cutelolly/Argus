@@ -39,6 +39,9 @@ const MAX_PROCESSES_PER_TASK: usize = 512;
 const MAX_PHASES_PER_TASK: usize = 1024;
 const MAX_TASK_SAMPLES: usize = 2048;
 const RECENT_TASK_SAMPLES: usize = 512;
+/// File changes retained per process and per task; oldest entries leave first.
+const MAX_FILE_EVENTS_PER_PROCESS: usize = 128;
+const MAX_TASK_FILE_EVENTS: usize = 512;
 const MAX_MACHINE_SAMPLES: usize = 4096;
 const RECENT_MACHINE_SAMPLES: usize = 1024;
 const SAVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -106,6 +109,24 @@ pub struct TaskPhase {
     pub ended_at: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskFileKind {
+    #[default]
+    Edit,
+    Add,
+    Delete,
+}
+
+/// One file change attributed to a tracked process.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrackedFileEvent {
+    pub at: i64,
+    pub path: String,
+    pub kind: TaskFileKind,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackedProcess {
@@ -137,6 +158,8 @@ pub struct TrackedProcess {
     pub estimated_gpu_joules: f64,
     pub cpu_energy_measured: bool,
     pub gpu_energy_measured: bool,
+    /// Recent file edits, creations and deletions from the privileged trace.
+    pub file_events: Vec<TrackedFileEvent>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -948,6 +971,72 @@ impl TaskTimeline {
             .find(|task| task.id == id && task.status == TaskStatus::Active)
     }
 
+    /// Attributes file changes from the service's kernel trace to the active
+    /// task processes that own those PIDs in the current snapshot. Events for
+    /// a PID absent from the snapshot are dropped so a reused PID cannot adopt
+    /// another program's files.
+    pub fn observe_file_events(
+        &mut self,
+        snapshot: &Snapshot,
+        events: &[(u32, i64, TaskFileKind, String)],
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let now = snapshot.timestamp;
+        let mut live: HashMap<u32, Vec<i64>> = HashMap::new();
+        for row in &snapshot.processes {
+            if let Some(key) = verified_key(row.pid, row.create_time.raw()) {
+                live.entry(key.pid).or_default().push(key.create_time);
+            }
+        }
+        let mut changed = false;
+        for (pid, at, kind, path) in events {
+            let Some(create_times) = live.get(pid) else {
+                continue;
+            };
+            if path.is_empty() || path.chars().count() > 1024 {
+                continue;
+            }
+            for task in self
+                .store
+                .tasks
+                .iter_mut()
+                .filter(|task| task.status == TaskStatus::Active)
+            {
+                let mut task_changed = false;
+                for process in task.processes.iter_mut().filter(|process| {
+                    process.pid == *pid && create_times.contains(&process.create_time)
+                }) {
+                    let event = TrackedFileEvent {
+                        at: (*at).clamp(task.started_at.min(now), now),
+                        path: path.clone(),
+                        kind: *kind,
+                    };
+                    if process.file_events.last() == Some(&event) {
+                        continue;
+                    }
+                    process.file_events.push(event);
+                    let overflow = process
+                        .file_events
+                        .len()
+                        .saturating_sub(MAX_FILE_EVENTS_PER_PROCESS);
+                    if overflow > 0 {
+                        process.file_events.drain(..overflow);
+                    }
+                    task_changed = true;
+                }
+                if task_changed {
+                    trim_task_file_events(task);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
     /// Applies one fresh native snapshot. The caller must invoke this after
     /// power and disk/network enrichment but before moving the snapshot to
     /// the UI thread.
@@ -1726,6 +1815,34 @@ impl TaskTimeline {
 
 /// Keeps only verified creation times. Pending or unknown identities cannot be
 /// used as roots or lineage links.
+/// Keeps a task's file list bounded by dropping its oldest change.
+fn trim_task_file_events(task: &mut TaskRecord) {
+    loop {
+        let total: usize = task
+            .processes
+            .iter()
+            .map(|process| process.file_events.len())
+            .sum();
+        if total <= MAX_TASK_FILE_EVENTS {
+            return;
+        }
+        let mut oldest: Option<(usize, usize, i64)> = None;
+        for (process_index, process) in task.processes.iter().enumerate() {
+            for (event_index, event) in process.file_events.iter().enumerate() {
+                if oldest.is_none_or(|(_, _, at)| event.at < at) {
+                    oldest = Some((process_index, event_index, event.at));
+                }
+            }
+        }
+        let Some((process_index, event_index, _)) = oldest else {
+            return;
+        };
+        task.processes[process_index]
+            .file_events
+            .remove(event_index);
+    }
+}
+
 fn verified_key(pid: u32, create_time: i64) -> Option<ProcessInstance> {
     (pid > 4 && create_time > 0).then_some(ProcessInstance { pid, create_time })
 }
@@ -2117,6 +2234,67 @@ mod tests {
             50.0,
         ));
         assert_eq!(timeline.task_mut(id2).processes.len(), 1);
+    }
+
+    #[test]
+    fn file_events_attach_only_to_live_instances_and_stay_bounded() {
+        let mut timeline = TaskTimeline::default();
+        let process = ProcessInstance::new(100, 1000).unwrap();
+        let id = timeline.start(
+            Some("编辑器".into()),
+            "任务",
+            "阶段",
+            TaskKind::Engineering,
+            vec![process],
+            1000,
+        );
+        let live = snapshot(2000, vec![row(100, 10, 1000, 0)], 40.0);
+        timeline.observe_file_events(
+            &live,
+            &[
+                (100, 1200, TaskFileKind::Edit, r"C:\Work\main.rs".into()),
+                (999, 1300, TaskFileKind::Add, r"C:\Work\other.rs".into()),
+                (100, 1500, TaskFileKind::Delete, r"C:\Work\old.rs".into()),
+            ],
+        );
+        let events = &timeline.task_mut(id).processes[0].file_events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, TaskFileKind::Edit);
+        assert_eq!(events[0].path, r"C:\Work\main.rs");
+        assert_eq!(events[1].kind, TaskFileKind::Delete);
+
+        // A reused PID with another creation time must not inherit changes.
+        let reused = snapshot(3000, vec![row(100, 10, 9000, 0)], 40.0);
+        timeline.observe_file_events(
+            &reused,
+            &[(100, 3100, TaskFileKind::Edit, r"C:\Work\late.rs".into())],
+        );
+        assert_eq!(timeline.task_mut(id).processes[0].file_events.len(), 2);
+
+        // Repeated changes are capped per process, keeping the newest entries.
+        let mut burst = Vec::new();
+        for index in 0..(MAX_FILE_EVENTS_PER_PROCESS + 20) {
+            burst.push((
+                100,
+                2000 + index as i64,
+                TaskFileKind::Edit,
+                format!(r"C:\Work\file-{index}.rs"),
+            ));
+        }
+        timeline.observe_file_events(&live, &burst);
+        let events = &timeline.task_mut(id).processes[0].file_events;
+        assert_eq!(events.len(), MAX_FILE_EVENTS_PER_PROCESS);
+        assert_eq!(
+            events.last().unwrap().path,
+            format!(r"C:\Work\file-{}.rs", MAX_FILE_EVENTS_PER_PROCESS + 19)
+        );
+
+        // Older task files without fileEvents still deserialize.
+        let legacy: TrackedProcess = serde_json::from_str(
+            r#"{"pid":100,"createTime":1000,"name":"p100.exe","firstSeen":1000,"lastSeen":2000}"#,
+        )
+        .unwrap();
+        assert!(legacy.file_events.is_empty());
     }
 
     #[test]

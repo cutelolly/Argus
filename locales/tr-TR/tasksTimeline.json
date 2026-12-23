@@ -169,5 +169,15 @@
     "networkTotal": "Ağ",
     "cpuEnergy": "Tahmini CPU enerjisi",
     "gpuEnergy": "Tahmini GPU enerjisi"
+  },
+  "fileActivity": "Dosya etkinliği",
+  "fileActivityHint": "Bu işlemin düzenlediği, eklediği veya sildiği dosyaları görmek için zaman çizelgesindeki bir çubuğun üzerine gelin",
+  "fileActivityNone": "Dosya değişikliği kaydedilmedi",
+  "fileScrollEarlier": "Önceki dosyaları göster",
+  "fileScrollLater": "Sonraki dosyaları göster",
+  "fileKind": {
+    "edit": "Düzenlendi",
+    "add": "Eklendi",
+    "delete": "Silindi"
   }
 }

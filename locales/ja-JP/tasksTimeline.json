@@ -169,5 +169,15 @@
     "networkTotal": "ネットワーク送受信合計",
     "cpuEnergy": "CPU 推定エネルギー",
     "gpuEnergy": "GPU 推定エネルギー"
+  },
+  "fileActivity": "ファイルアクティビティ",
+  "fileActivityHint": "タイムラインのバーにカーソルを合わせると、このプロセスが編集・追加・削除したファイルが表示されます",
+  "fileActivityNone": "ファイルの変更は記録されていません",
+  "fileScrollEarlier": "前のファイルを表示",
+  "fileScrollLater": "後のファイルを表示",
+  "fileKind": {
+    "edit": "編集",
+    "add": "追加",
+    "delete": "削除"
   }
 }

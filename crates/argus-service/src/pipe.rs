@@ -218,6 +218,7 @@ pub(crate) fn probed(operation: &Operation) -> bool {
         operation,
         Operation::Ping
             | Operation::NetworkSnapshot
+            | Operation::FileSnapshot
             | Operation::SensorSnapshot {}
             | Operation::MemorySnapshot {}
             | Operation::DiskSnapshot {}

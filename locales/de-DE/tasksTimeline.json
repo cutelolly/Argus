@@ -169,5 +169,15 @@
     "networkTotal": "Netzwerk",
     "cpuEnergy": "Geschätzte CPU-Energie",
     "gpuEnergy": "Geschätzte GPU-Energie"
+  },
+  "fileActivity": "Dateiaktivität",
+  "fileActivityHint": "Mit der Maus über einen Balken im Zeitverlauf fahren, um die von diesem Prozess bearbeiteten, hinzugefügten oder gelöschten Dateien anzuzeigen",
+  "fileActivityNone": "Keine Dateiänderungen erfasst",
+  "fileScrollEarlier": "Frühere Dateien anzeigen",
+  "fileScrollLater": "Spätere Dateien anzeigen",
+  "fileKind": {
+    "edit": "Bearbeitet",
+    "add": "Hinzugefügt",
+    "delete": "Gelöscht"
   }
 }

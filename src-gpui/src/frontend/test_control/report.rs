@@ -513,6 +513,67 @@ impl Desktop {
             dots.insert(id, json!({"x": x, "aligned": aligned}));
         }
         let overview = self.held.task_overview.get();
+        let (file_strip_target, file_items) = overview
+            .map(|overview| self.timeline_file_items(overview))
+            .unwrap_or((None, Vec::new()));
+        let mut file_strip_items = json!({"edit": 0, "add": 0, "delete": 0});
+        let mut file_strip_anchored = 0usize;
+        for (index, (kind, _, _)) in file_items.iter().enumerate() {
+            let kind = match kind {
+                argus_app::tasks_timeline::TaskFileKind::Edit => "edit",
+                argus_app::tasks_timeline::TaskFileKind::Add => "add",
+                argus_app::tasks_timeline::TaskFileKind::Delete => "delete",
+            };
+            if let Some(count) = file_strip_items
+                .get_mut(kind)
+                .and_then(|value| value.as_u64())
+            {
+                file_strip_items[kind] = json!(count + 1);
+            }
+            let id = format!("task-file-item-{index}-{kind}");
+            if anchors.get(id.as_str()).is_some() {
+                file_strip_anchored += 1;
+            }
+        }
+        let file_strip_scroll = &self.tasks.file_strip_scroll.0;
+        let strip_scroll_x = f32::from(file_strip_scroll.offset().x);
+        let strip_max_scroll_x = f32::from(file_strip_scroll.max_offset().x);
+        let file_strip = json!({
+            "visible": anchors.get("task-file-strip").is_some(),
+            "target": file_strip_target,
+            "count": file_items.len(),
+            "anchored": file_strip_anchored,
+            "items": file_strip_items,
+            "scrollX": strip_scroll_x,
+            "maxScrollX": strip_max_scroll_x,
+            "scrollable": strip_max_scroll_x > 0.5,
+            "scrolled": strip_scroll_x < -0.5,
+            "width": rect("task-file-strip"),
+            "list": rect("task-file-strip-list"),
+        });
+        let mut task_logos = 0usize;
+        let mut process_logos = 0usize;
+        if let Some(overview) = overview {
+            for task in &overview.tasks {
+                let session = format!("timeline-logo-timeline-session-{}", task.id);
+                if anchors.get(session.as_str()).is_some() {
+                    task_logos += 1;
+                }
+                for process in &task.processes {
+                    let id = format!(
+                        "timeline-logo-timeline-process-{}-{}",
+                        process.pid, process.create_time
+                    );
+                    if anchors.get(id.as_str()).is_some() {
+                        process_logos += 1;
+                    }
+                }
+            }
+        }
+        let timeline_logos = json!({
+            "tasks": task_logos,
+            "processes": process_logos,
+        });
         let has_full_range = overview
             .is_some_and(|overview| overview.monitor_range.is_some() || !overview.tasks.is_empty());
         let full_range = overview
@@ -572,6 +633,8 @@ impl Desktop {
             "directoryDragging": self.tasks.directory_drag.is_some(),
             "followingLatest": self.tasks.follow_now,
             "followLatestEnabled": self.tasks.range_follow_latest.unwrap_or(true),
+            "fileStrip": file_strip,
+            "timelineLogos": timeline_logos,
         })
     }
 

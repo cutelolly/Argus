@@ -16,6 +16,7 @@ pub enum Operation {
     Ping,
     RestoreTaskManager,
     NetworkSnapshot,
+    FileSnapshot,
     SensorSnapshot {},
     MemorySnapshot {},
     DiskSnapshot {},
@@ -152,6 +153,7 @@ pub enum Reply {
     },
     Done,
     Network(Option<crate::NetworkFrame>),
+    Files(Option<crate::FileFrame>),
     Disk(Option<argus_core::disk_process::DiskSnapshot>),
     /// The service's disk query failed: why, in fixed words and codes.
     DiskFailed(argus_core::disk_process::DiskFailure),
@@ -201,6 +203,20 @@ impl RpcOperation for NetworkSnapshotOp {
     fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
         match reply {
             Reply::Network(frame) => Ok(frame),
+            _ => Err(crate::util::INCOMPATIBLE),
+        }
+    }
+}
+
+pub(crate) struct FileSnapshotOp;
+impl RpcOperation for FileSnapshotOp {
+    type Output = Option<crate::FileFrame>;
+    fn into_operation(self) -> Operation {
+        Operation::FileSnapshot
+    }
+    fn parse_reply(reply: Reply) -> crate::util::Result<Self::Output> {
+        match reply {
+            Reply::Files(frame) => Ok(frame),
             _ => Err(crate::util::INCOMPATIBLE),
         }
     }
@@ -407,6 +423,7 @@ impl Operation {
             Self::RescanDevices { .. } => {}
             Self::Ping
             | Self::NetworkSnapshot
+            | Self::FileSnapshot
             | Self::SensorSnapshot {}
             | Self::MemorySnapshot {}
             | Self::DiskSnapshot {}

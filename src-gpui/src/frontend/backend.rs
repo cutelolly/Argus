@@ -789,7 +789,7 @@ impl Desktop {
         } else {
             self.sequence + 1
         };
-        let icon_ids = snapshot
+        let mut icon_ids: std::collections::HashSet<u32> = snapshot
             .processes
             .iter()
             .flat_map(|process| {
@@ -801,6 +801,24 @@ impl Desktop {
                 .flatten()
             })
             .collect();
+        // Task timeline rows show the executable icon of their program even
+        // when that process is no longer in the live snapshot.
+        if let Some(overview) = self.held.task_overview.get() {
+            for task in &overview.tasks {
+                for process in &task.processes {
+                    if let Some(path) = process.path.as_deref()
+                        && let Some(icon) = self
+                            .host
+                            .app()
+                            .meta
+                            .get_or_request(path)
+                            .and_then(|meta| meta.icon)
+                    {
+                        icon_ids.insert(icon);
+                    }
+                }
+            }
+        }
         self.process
             .icons
             .borrow_mut()

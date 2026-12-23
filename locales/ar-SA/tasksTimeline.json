@@ -169,5 +169,15 @@
     "networkTotal": "الشبكة",
     "cpuEnergy": "طاقة CPU مقدرة",
     "gpuEnergy": "طاقة GPU مقدرة"
+  },
+  "fileActivity": "نشاط الملفات",
+  "fileActivityHint": "مرّر المؤشر فوق شريط المهمة في المخطط الزمني لعرض الملفات التي عدّلها هذا النشاط أو أضافها أو حذفها",
+  "fileActivityNone": "لم تُسجَّل تغييرات على الملفات",
+  "fileScrollEarlier": "عرض الملفات السابقة",
+  "fileScrollLater": "عرض الملفات اللاحقة",
+  "fileKind": {
+    "edit": "تحرير",
+    "add": "إضافة",
+    "delete": "حذف"
   }
 }

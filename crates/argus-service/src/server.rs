@@ -92,12 +92,14 @@ unsafe extern "system" fn main(_: u32, _: *mut PWSTR) {
         argus_core::privilege::enable_debug_privilege();
         // ETW sessions survive crashes; this build owns only this service name.
         argus_core::net_process::stop_session(crate::network::SESSION);
+        argus_core::file_process::stop_session(crate::file_io::SESSION);
         let serve_result = crate::pipe_server::serve(crate::PIPE_NAME, owner, stop, || {
             report(handle, SERVICE_RUNNING, 0)
         });
-        // Ensure the kernel ETW session is stopped even if a detached IPC worker
+        // Ensure the kernel ETW sessions are stopped even if a detached IPC worker
         // still holds `Arc<Context>` when reporting SERVICE_STOPPED.
         argus_core::net_process::stop_session(crate::network::SESSION);
+        argus_core::file_process::stop_session(crate::file_io::SESSION);
         // A stop, also at shutdown, clears the hardware probes still settling.
         crate::sensors::guard::stopped();
         serve_result

@@ -5,8 +5,8 @@ use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::layout::anchor_probe;
 use argus_app::tasks_timeline::{
-    ProcessInstance, TaskCategory, TaskKind, TaskOrigin, TaskOverview, TaskStatus, TaskView,
-    TrackedProcess,
+    ProcessInstance, TaskCategory, TaskFileKind, TaskKind, TaskOrigin, TaskOverview, TaskStatus,
+    TaskView, TrackedFileEvent, TrackedProcess,
 };
 use argus_view_logic::task_timeline::TimeWindow;
 use gpui_kit::gpui::{CursorStyle, linear_color_stop, linear_gradient};
@@ -110,6 +110,61 @@ pub(in crate::frontend) enum TaskConfirm {
     RemoveTaskProgram { rule: String },
 }
 
+/// Horizontal scroll position of the file-activity strip. `ScrollHandle` has
+/// interior mutability and no equality of its own; state comparisons treat it
+/// as unchanged so scroll positions never trigger resets.
+#[derive(Clone, Debug, Default)]
+pub(in crate::frontend) struct FileStripScroll(pub ScrollHandle);
+
+impl PartialEq for FileStripScroll {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+const MAX_FILE_STRIP_ITEMS: usize = 96;
+const FILE_STRIP_STEP: f32 = 240.;
+
+fn file_kind_key(kind: TaskFileKind) -> &'static str {
+    match kind {
+        TaskFileKind::Edit => "edit",
+        TaskFileKind::Add => "add",
+        TaskFileKind::Delete => "delete",
+    }
+}
+
+fn file_kind_color(kind: TaskFileKind, p: Palette) -> Hsla {
+    match kind {
+        TaskFileKind::Edit => p.accent,
+        TaskFileKind::Add => p.network,
+        TaskFileKind::Delete => p.danger,
+    }
+}
+
+fn file_kind_glyph(kind: TaskFileKind) -> &'static str {
+    match kind {
+        TaskFileKind::Edit => "EditFileIcon",
+        TaskFileKind::Add => "AddFileIcon",
+        TaskFileKind::Delete => "DeleteFileIcon",
+    }
+}
+
+fn file_extension_label(path: &str) -> String {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => extension
+            .chars()
+            .take(4)
+            .collect::<String>()
+            .to_ascii_uppercase(),
+        _ => "FILE".into(),
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::frontend) struct TasksState {
     pub selected: Option<u64>,
@@ -176,6 +231,7 @@ pub(in crate::frontend) struct TasksState {
     /// Saved directory width chosen by dragging the splitter, if any.
     track_directory_width: Option<f32>,
     range_picker_invalid: bool,
+    pub(in crate::frontend) file_strip_scroll: FileStripScroll,
 }
 
 fn format_duration(ms: i64) -> String {
@@ -621,6 +677,20 @@ fn parse_local_seconds(text: &str) -> Option<i64> {
         time::UtcOffset::local_offset_at(time::OffsetDateTime::from_unix_timestamp(utc).ok()?)
             .ok()?;
     Some((utc - i64::from(offset.whole_seconds())) * 1000)
+}
+
+/// The executable whose icon represents a task session: its root program,
+/// else the first member with a known path.
+fn task_icon_path(task: &TaskView) -> Option<&str> {
+    task.processes
+        .iter()
+        .find(|process| process.root && process.path.is_some())
+        .and_then(|process| process.path.as_deref())
+        .or_else(|| {
+            task.processes
+                .iter()
+                .find_map(|process| process.path.as_deref())
+        })
 }
 
 fn lineage_depth(process: &TrackedProcess, processes: &[TrackedProcess]) -> f32 {
@@ -1644,6 +1714,229 @@ impl Desktop {
         );
     }
 
+    /// Files shown in the strip above the ruler: the hovered bar's process or
+    /// task while the pointer is on a bar, otherwise the selected scope.
+    pub(in crate::frontend) fn timeline_file_items(
+        &self,
+        overview: &TaskOverview,
+    ) -> (Option<String>, Vec<(TaskFileKind, String, i64)>) {
+        let hovered = self
+            .tasks
+            .hover_bar
+            .then_some(self.tasks.hover_task)
+            .flatten();
+        let (target, process_key) = match hovered {
+            Some(task_id) => (Some(task_id), self.tasks.hover_process),
+            None => (self.tasks.selected, self.tasks.selected_process),
+        };
+        let Some(task) = target.and_then(|id| overview.tasks.iter().find(|task| task.id == id))
+        else {
+            return (None, Vec::new());
+        };
+        let mut target_name = task.title.clone();
+        let mut events: Vec<&TrackedFileEvent> = Vec::new();
+        if let Some((pid, create_time)) = process_key
+            && let Some(process) = task
+                .processes
+                .iter()
+                .find(|process| process.pid == pid && process.create_time == create_time)
+        {
+            if !process.name.is_empty() {
+                target_name = process.name.clone();
+            }
+            events.extend(process.file_events.iter());
+        } else {
+            for process in &task.processes {
+                events.extend(process.file_events.iter());
+            }
+        }
+        let mut latest: HashMap<(TaskFileKind, &str), i64> = HashMap::new();
+        for event in events {
+            let at = latest
+                .entry((event.kind, event.path.as_str()))
+                .or_insert(event.at);
+            *at = (*at).max(event.at);
+        }
+        let mut items: Vec<(TaskFileKind, String, i64)> = latest
+            .into_iter()
+            .map(|((kind, path), at)| (kind, path.to_owned(), at))
+            .collect();
+        items.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        items.truncate(MAX_FILE_STRIP_ITEMS);
+        (Some(target_name), items)
+    }
+
+    fn timeline_file_strip(&self, overview: &TaskOverview, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.nav.palette;
+        let (target, items) = self.timeline_file_items(overview);
+        let scroll = self.tasks.file_strip_scroll.0.clone();
+        let mut strip = div()
+            .id("task-file-strip")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .h(px(32.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.stroke)
+            .bg(p.layer)
+            .child(anchor_probe(
+                SharedString::from("task-file-strip"),
+                self.nav.anchors.clone(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .flex_shrink_0()
+                    .max_w(px(180.))
+                    .min_w_0()
+                    .child(icon("FileCodeIcon", p.faint).size(px(12.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(10.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .when_some(
+                                target.clone().filter(|_| !items.is_empty()),
+                                |title, name| {
+                                    title.child(format!(
+                                        "{} · {name}",
+                                        label("tasksTimeline.fileActivity")
+                                    ))
+                                },
+                            )
+                            .when(items.is_empty(), |title| {
+                                title.child(label("tasksTimeline.fileActivity"))
+                            }),
+                    ),
+            );
+        let mut list = div()
+            .id("task-file-strip-list")
+            .relative()
+            .track_scroll(&scroll)
+            .overflow_x_scroll()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .flex_1()
+            .min_w_0()
+            .h(px(26.))
+            .child(anchor_probe(
+                SharedString::from("task-file-strip-list"),
+                self.nav.anchors.clone(),
+            ));
+        if items.is_empty() {
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(theme::font(10.))
+                    .text_color(p.faint)
+                    .child(label(if target.is_some() {
+                        "tasksTimeline.fileActivityNone"
+                    } else {
+                        "tasksTimeline.fileActivityHint"
+                    })),
+            );
+        } else {
+            for (index, (kind, path, at)) in items.iter().enumerate() {
+                list = list.child(self.file_strip_item(index, *kind, path, *at));
+            }
+        }
+        let scroll_prev = scroll.clone();
+        let scroll_next = scroll;
+        strip = strip
+            .child(list)
+            .child(self.timeline_icon_button(
+                "task-file-strip-prev",
+                "ChevronLeft",
+                Some(label("tasksTimeline.fileScrollEarlier")),
+                cx.listener(move |_, _, _, cx| {
+                    let current = f32::from(scroll_prev.offset().x);
+                    let max = f32::from(scroll_prev.max_offset().x).max(0.);
+                    let next = (current + FILE_STRIP_STEP).min(0.).max(-max);
+                    scroll_prev.set_offset(point(px(next), scroll_prev.offset().y));
+                    cx.notify();
+                }),
+            ))
+            .child(self.timeline_icon_button(
+                "task-file-strip-next",
+                "ChevronRight",
+                Some(label("tasksTimeline.fileScrollLater")),
+                cx.listener(move |_, _, _, cx| {
+                    let current = f32::from(scroll_next.offset().x);
+                    let max = f32::from(scroll_next.max_offset().x).max(0.);
+                    let next = (current - FILE_STRIP_STEP).min(0.).max(-max);
+                    scroll_next.set_offset(point(px(next), scroll_next.offset().y));
+                    cx.notify();
+                }),
+            ));
+        strip.into_any_element()
+    }
+
+    fn file_strip_item(&self, index: usize, kind: TaskFileKind, path: &str, at: i64) -> AnyElement {
+        let p = self.nav.palette;
+        let color = file_kind_color(kind, p);
+        let category = label(&format!("tasksTimeline.fileKind.{}", file_kind_key(kind)));
+        let tip = format!("{category}\n{path}\n{}", clock_with_date(at));
+        let extension = file_extension_label(path);
+        let name = file_name(path).to_owned();
+        div()
+            .id(SharedString::from(format!("task-file-chip-{index}")))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .h(px(22.))
+            .px(px(6.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(color.opacity(0.30))
+            .bg(color.opacity(0.10))
+            .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx))
+            .child(
+                icon(file_kind_glyph(kind), color)
+                    .size(px(12.))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .w(px(26.))
+                    .h(px(14.))
+                    .rounded(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(color.opacity(0.18))
+                    .text_size(theme::font(7.5))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_color(color)
+                    .child(extension),
+            )
+            .child(
+                div()
+                    .max_w(px(120.))
+                    .truncate()
+                    .text_size(theme::font(10.))
+                    .text_color(p.ink.opacity(0.86))
+                    .child(name),
+            )
+            .child(anchor_probe(
+                SharedString::from(format!("task-file-item-{index}-{}", file_kind_key(kind))),
+                self.nav.anchors.clone(),
+            ))
+            .into_any_element()
+    }
+
     fn automatic_tracks(
         &mut self,
         overview: &TaskOverview,
@@ -1980,6 +2273,7 @@ impl Desktop {
                     } else {
                         0.
                     },
+                    task_icon_path(task),
                     if task.origin == TaskOrigin::Automatic {
                         if grouped {
                             label("tasksTimeline.automaticSession")
@@ -2087,6 +2381,7 @@ impl Desktop {
                                 process.pid, process.create_time
                             )),
                             26. + lineage_depth(process, &task.processes).min(28.),
+                            process.path.as_deref(),
                             process.name.clone(),
                             format!("PID {}", process.pid),
                             geometry,
@@ -2417,6 +2712,7 @@ impl Desktop {
                         }),
                     )),
             )
+            .child(self.timeline_file_strip(overview, cx))
             .child(
                 div()
                     .flex()
@@ -4004,6 +4300,7 @@ impl Desktop {
         &self,
         id: SharedString,
         indent: f32,
+        icon_path: Option<&str>,
         name: String,
         detail: String,
         geometry: Option<(f32, f32)>,
@@ -4056,6 +4353,30 @@ impl Desktop {
                         .rounded_r(px(1.))
                         .bg(p.accent.opacity(0.85)),
                 )
+            })
+            .child({
+                let logo = match icon_path
+                    .and_then(|path| self.host.app().meta.get_or_request(path))
+                    .and_then(|meta| meta.icon)
+                    .and_then(|icon| self.process_image(icon))
+                {
+                    Some(image) => img(image).size(px(14.)).flex_shrink_0().into_any_element(),
+                    None => icon("AppIcon", p.muted)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                };
+                div()
+                    .relative()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(logo)
+                    .child(anchor_probe(
+                        SharedString::from(format!("timeline-logo-{anchor}")),
+                        self.nav.anchors.clone(),
+                    ))
+                    .into_any_element()
             })
             .child(div().size(px(5.)).rounded_full().bg(color).flex_shrink_0())
             .child(

@@ -169,5 +169,15 @@
     "networkTotal": "네트워크 송수신 합계",
     "cpuEnergy": "CPU 추정 에너지",
     "gpuEnergy": "GPU 추정 에너지"
+  },
+  "fileActivity": "파일 활동",
+  "fileActivityHint": "타임라인 막대 위로 포인터를 이동하면 이 프로세스가 편집, 추가 또는 삭제한 파일이 표시됩니다",
+  "fileActivityNone": "기록된 파일 변경 사항이 없습니다",
+  "fileScrollEarlier": "이전 파일 표시",
+  "fileScrollLater": "이후 파일 표시",
+  "fileKind": {
+    "edit": "편집",
+    "add": "추가",
+    "delete": "삭제"
   }
 }

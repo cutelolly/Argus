@@ -169,5 +169,15 @@
     "networkTotal": "Network",
     "cpuEnergy": "Est. CPU energy",
     "gpuEnergy": "Est. GPU energy"
+  },
+  "fileActivity": "File activity",
+  "fileActivityHint": "Hover a timeline bar to see the files this process edited, added, or deleted",
+  "fileActivityNone": "No file changes recorded",
+  "fileScrollEarlier": "Show earlier files",
+  "fileScrollLater": "Show later files",
+  "fileKind": {
+    "edit": "Edited",
+    "add": "Added",
+    "delete": "Deleted"
   }
 }

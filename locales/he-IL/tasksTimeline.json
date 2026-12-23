@@ -169,5 +169,15 @@
     "networkTotal": "רשת",
     "cpuEnergy": "אנרגיית CPU מוערכת",
     "gpuEnergy": "אנרגיית GPU מוערכת"
+  },
+  "fileActivity": "פעילות קבצים",
+  "fileActivityHint": "רחף מעל פס בציר הזמן כדי לראות את הקבצים שהתהליך ערך, הוסיף או מחק",
+  "fileActivityNone": "לא נרשמו שינויים בקבצים",
+  "fileScrollEarlier": "הצג קבצים קודמים",
+  "fileScrollLater": "הצג קבצים מאוחרים יותר",
+  "fileKind": {
+    "edit": "נערך",
+    "add": "נוסף",
+    "delete": "נמחק"
   }
 }

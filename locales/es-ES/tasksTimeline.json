@@ -169,5 +169,15 @@
     "networkTotal": "Red",
     "cpuEnergy": "Energía CPU estimada",
     "gpuEnergy": "Energía GPU estimada"
+  },
+  "fileActivity": "Actividad de archivos",
+  "fileActivityHint": "Pase el cursor sobre una barra de la línea de tiempo para ver los archivos que este proceso editó, agregó o eliminó",
+  "fileActivityNone": "No se registraron cambios en archivos",
+  "fileScrollEarlier": "Mostrar archivos anteriores",
+  "fileScrollLater": "Mostrar archivos posteriores",
+  "fileKind": {
+    "edit": "Editado",
+    "add": "Agregado",
+    "delete": "Eliminado"
   }
 }
