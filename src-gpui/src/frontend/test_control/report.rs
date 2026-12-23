@@ -695,8 +695,13 @@ impl Desktop {
                 "previewStart": picker_preview_start,
                 "previewEnd": picker_preview_end,
                 "invalid": self.tasks.overall_picker_invalid,
+                "longHorizon": self.overall_picker_long_horizon(),
+                "centre": self.tasks.overall_picker_centre,
+                "month": self.tasks.overall_picker_month,
                 "previewRect": rect("task-overall-preview-range"),
                 "popup": rect("task-overall-popup"),
+                "prevMonth": rect("task-overall-prev-month"),
+                "nextMonth": rect("task-overall-next-month"),
             },
             "rangeHatches": {
                 "left": hatch_json(hatch_left),

@@ -2,6 +2,7 @@
   "missing": "—",
   "uptime": {
     "days": "{days}g {hours}sa",
+    "daysMinutes": "{days} gün {hours} saat {minutes} dakika",
     "hours": "{hours}sa {minutes}dk",
     "minutes": "{minutes}dk {seconds}sn"
   },

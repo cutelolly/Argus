@@ -2,6 +2,7 @@
   "missing": "—",
   "uptime": {
     "days": "{days} d {hours} h",
+    "daysMinutes": "{days} d {hours} h {minutes} min",
     "hours": "{hours} h {minutes} min",
     "minutes": "{minutes} min {seconds} s"
   },

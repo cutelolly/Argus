@@ -2,6 +2,7 @@
   "missing": "—",
   "uptime": {
     "days": "{days}일 {hours}시간",
+    "daysMinutes": "{days}일 {hours}시간 {minutes}분",
     "hours": "{hours}시간 {minutes}분",
     "minutes": "{minutes}분 {seconds}초"
   },

@@ -249,6 +249,11 @@ pub(in crate::frontend) struct TasksState {
     pub(in crate::frontend) overall_picker_start: Option<u32>,
     pub(in crate::frontend) overall_picker_end: Option<u32>,
     pub(in crate::frontend) overall_picker_invalid: bool,
+    /// Centre time (ms) the day/hour grid is centred around while the picker
+    /// is open with many recorded days; offsets are relative to this rather
+    /// than the live anchor when set.
+    pub(in crate::frontend) overall_picker_centre: Option<i64>,
+    pub(in crate::frontend) overall_picker_month: Option<(i32, u8)>,
     pub(in crate::frontend) follow_notice: bool,
     pub(in crate::frontend) overall_row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::frontend) file_strip_scroll: FileStripScroll,
@@ -344,7 +349,12 @@ fn format_hatch_span(ms: i64) -> String {
     let hours = (seconds % 86_400) / 3_600;
     let minutes = (seconds % 3_600) / 60;
     if days > 0 {
-        tr!("format.uptime.days", days = days, hours = hours)
+        tr!(
+            "format.uptime.daysMinutes",
+            days = days,
+            hours = hours,
+            minutes = minutes
+        )
     } else if hours > 0 {
         tr!("format.uptime.hours", hours = hours, minutes = minutes)
     } else {
@@ -353,6 +363,11 @@ fn format_hatch_span(ms: i64) -> String {
 }
 
 const HOUR_MS: i64 = 3_600_000;
+
+/// Recorded days beyond which the day/hour grid is too long to scroll through;
+/// the picker then shows a centre-time row so the user picks the neighbourhood
+/// first and only sees the days around it.
+pub(in crate::frontend) const LONG_PICKER_DAYS: u32 = 30;
 
 fn overall_slot_count(days: u32) -> u32 {
     days.saturating_mul(24).max(24)
@@ -376,7 +391,10 @@ fn overall_slot_end_age(slots: u32, slot: u32) -> i64 {
 }
 
 fn slot_for_offset(slots: u32, offset_ms: i64, is_start: bool) -> u32 {
-    let hours = ((offset_ms.max(0) + HOUR_MS - 1) / HOUR_MS) as u32;
+    // Floor-divide the age into whole slots: the slot containing the offset,
+    // so mirroring the current window into the picker never widens it. The
+    // start/end difference is folded into the slot index formula below.
+    let hours = (offset_ms.max(0) / HOUR_MS) as u32;
     if is_start {
         slots.saturating_sub(hours.min(slots.saturating_sub(1)))
     } else {
@@ -451,12 +469,12 @@ const MINOR_TICK_STEPS: &[i64] = &[
     600_000,
     900_000,
     1_800_000,
-    3_600_000,
-    2 * 3_600_000,
-    3 * 3_600_000,
-    6 * 3_600_000,
-    12 * 3_600_000,
-    24 * 3_600_000,
+    HOUR_MS,
+    2 * HOUR_MS,
+    3 * HOUR_MS,
+    6 * HOUR_MS,
+    12 * HOUR_MS,
+    24 * HOUR_MS,
 ];
 
 fn minor_tick_step(major_step: i64) -> Option<i64> {
@@ -564,7 +582,7 @@ fn snap_range_move(start: i64, end: i64, points: &[i64], tolerance: i64) -> i64 
 }
 
 fn cursor_clock(at: i64, span_ms: i64) -> String {
-    if span_ms >= 24 * 3_600_000 {
+    if span_ms >= 24 * HOUR_MS {
         clock_with_date(at)
     } else {
         clock(at)
@@ -577,7 +595,7 @@ fn tick_clock(at: i64, span_ms: i64) -> String {
     };
     let offset = time::UtcOffset::local_offset_at(value).unwrap_or(time::UtcOffset::UTC);
     let value = value.to_offset(offset);
-    if span_ms >= 24 * 3_600_000 {
+    if span_ms >= 24 * HOUR_MS {
         format!("{:02}-{:02}", value.month() as u8, value.day())
     } else {
         format!(
@@ -1420,6 +1438,10 @@ impl Desktop {
         }
     }
 
+    pub(in crate::frontend) fn overall_picker_long_horizon(&self) -> bool {
+        self.recorded_days() > LONG_PICKER_DAYS
+    }
+
     /// The overall progress-bar range: the last 24 hours by default (or all
     /// recorded data when shorter), clamped to the recorded extent.
     pub(in crate::frontend) fn overall_window(
@@ -1469,7 +1491,7 @@ impl Desktop {
             .timeline_window(overview)
             .unwrap_or(overall)
             .clamped_within(&overall);
-        let horizon = Self::latest_activity(overview).saturating_sub(3_600_000);
+        let horizon = Self::latest_activity(overview).saturating_sub(HOUR_MS);
         overall.end_ms >= horizon && selected.end_ms >= horizon
     }
 
@@ -2359,7 +2381,7 @@ impl Desktop {
             }
         }
         for (at, left) in ticks {
-            let label_width = if window.span_ms() >= 24 * 3_600_000 {
+            let label_width = if window.span_ms() >= 24 * HOUR_MS {
                 48.
             } else {
                 72.
@@ -3532,7 +3554,7 @@ impl Desktop {
             }
         }
         for (at, left) in full.ticks() {
-            let label_width = if full.span_ms() >= 24 * 3_600_000 {
+            let label_width = if full.span_ms() >= 24 * HOUR_MS {
                 44.
             } else {
                 66.
@@ -4292,10 +4314,10 @@ impl Desktop {
             .child(day_grid);
         let steps = [
             ("tasksTimeline.rangeMinusDay", -86_400_000i64),
-            ("tasksTimeline.rangeMinusHour", -3_600_000),
+            ("tasksTimeline.rangeMinusHour", -HOUR_MS),
             ("tasksTimeline.rangeMinusMinute", -600_000),
             ("tasksTimeline.rangePlusMinute", 600_000),
-            ("tasksTimeline.rangePlusHour", 3_600_000),
+            ("tasksTimeline.rangePlusHour", HOUR_MS),
             ("tasksTimeline.rangePlusDay", 86_400_000),
         ];
         let viewport = window.viewport_size();
@@ -4524,7 +4546,7 @@ impl Desktop {
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.follow_now = false;
         self.tasks.selected_offsets = None;
-        let horizon = Self::latest_activity(&overview).saturating_sub(3_600_000);
+        let horizon = Self::latest_activity(&overview).saturating_sub(HOUR_MS);
         let near_latest = end_ms >= horizon && full.end_ms >= horizon;
         self.tasks.follow_detached = !near_latest;
         if !near_latest && self.tasks.range_follow_latest != Some(false) {
@@ -4540,7 +4562,7 @@ impl Desktop {
         let overview = self.held.task_overview.get().cloned().unwrap_or_default();
         let slots = overall_slot_count(self.recorded_days());
         let anchor = Self::live_anchor(&overview);
-        let (start_age, _) = self.overall_window(&overview).map_or(
+        let (start_age, end_age) = self.overall_window(&overview).map_or(
             (24 * HOUR_MS, 0),
             |window| {
                 (
@@ -4549,6 +4571,21 @@ impl Desktop {
                 )
             },
         );
+        // Long horizons (many days) hide the day/hour grid behind scrolling;
+        // let the user pick a centre time first, then choose days/hours
+        // relative to that centre. The centre defaults to the midpoint of the
+        // current overall range.
+        let long_horizon = self.recorded_days() > LONG_PICKER_DAYS;
+        let centre = if long_horizon {
+            let mid_age = (start_age + end_age) / 2;
+            Some(anchor.saturating_sub(mid_age))
+        } else {
+            None
+        };
+        self.tasks.overall_picker_centre = centre;
+        self.tasks.overall_picker_month = centre
+            .and_then(local_parts)
+            .map(|(year, month, ..)| (year, month));
         self.tasks.overall_picker_start = Some(slot_for_offset(slots, start_age, true));
         self.tasks.overall_picker_end = None;
         self.tasks.overall_picker_target = RangeEnd::Start;
@@ -4558,6 +4595,28 @@ impl Desktop {
         self.tasks.range_picker_invalid = false;
         self.tasks.follow_notice = false;
         self.tasks.range_drag = None;
+        cx.notify();
+    }
+
+    /// Commit the centre-time text box in the long-horizon picker: validates
+    /// the typed time, clamps it to the recorded horizon, and resets the
+    /// displayed month to the centre's month.
+    fn apply_overall_centre(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.overlay.inputs.get("taskOverallCentreDraft").cloned() else {
+            return;
+        };
+        let text = input.read(cx).value().to_owned();
+        let Some(at) = parse_local_seconds(&text) else {
+            return;
+        };
+        let overview = self.held.task_overview.get().cloned().unwrap_or_default();
+        let anchor = Self::live_anchor(&overview);
+        let horizon = i64::from(self.recorded_days()) * 24 * HOUR_MS;
+        let earliest = anchor.saturating_sub(horizon);
+        let clamped = at.clamp(earliest, anchor);
+        self.tasks.overall_picker_centre = Some(clamped);
+        self.tasks.overall_picker_month =
+            local_parts(clamped).map(|(year, month, ..)| (year, month));
         cx.notify();
     }
 
@@ -4593,6 +4652,21 @@ impl Desktop {
         }
         let start_age = overall_slot_start_age(slots, start_slot);
         let end_age = overall_slot_end_age(slots, end_slot);
+        // Long horizons: the day/hour grid was chosen relative to a centre
+        // time rather than the live anchor. Shift the chosen ages so the
+        // resulting absolute window is centre_age + chosen_age.
+        let (start_age, end_age) = match self.tasks.overall_picker_centre {
+            Some(centre) if self.recorded_days() > LONG_PICKER_DAYS => {
+                let horizon = i64::from(self.recorded_days()) * 24 * HOUR_MS;
+                let max_age = anchor.saturating_sub(centre).clamp(0, horizon);
+                let min_age = (max_age - horizon).max(0);
+                (
+                    min_age.saturating_add(start_age),
+                    min_age.saturating_add(end_age),
+                )
+            }
+            _ => (start_age, end_age),
+        };
         self.tasks.overall_offsets = Some((start_age, end_age));
         self.tasks.selected_offsets = Some((start_age, end_age));
         self.sync_relative_windows(&overview);
@@ -4764,6 +4838,12 @@ impl Desktop {
         let days = self.recorded_days();
         let slots = overall_slot_count(days);
         let anchor = Self::live_anchor(&overview);
+        let long_horizon = days > LONG_PICKER_DAYS;
+        // Long horizons anchor the day/hour grid at a user-chosen centre time
+        // instead of the live anchor: otherwise the newest days dominate and
+        // older months stay off-screen behind the scroll.
+        let centre = self.tasks.overall_picker_centre.unwrap_or(anchor);
+        let effective_anchor = if long_horizon { centre } else { anchor };
         let target = self.tasks.overall_picker_target;
         let start_slot = self.tasks.overall_picker_start;
         let end_slot = self.tasks.overall_picker_end;
@@ -4772,8 +4852,8 @@ impl Desktop {
             RangeEnd::End => end_slot,
         };
         let target_day = target_slot.map_or(days, |slot| slot / 24 + 1);
-        let preview_start = start_slot.map(|slot| overall_slot_bounds(anchor, slots, slot).0);
-        let preview_end = end_slot.map(|slot| overall_slot_bounds(anchor, slots, slot).1);
+        let preview_start = start_slot.map(|slot| overall_slot_bounds(effective_anchor, slots, slot).0);
+        let preview_end = end_slot.map(|slot| overall_slot_bounds(effective_anchor, slots, slot).1);
         let unset = label("tasksTimeline.overallUnset");
         let start_label = preview_start.map_or_else(|| unset.clone(), format_local_seconds);
         let end_label = preview_end.map_or_else(|| unset.clone(), format_local_seconds);
@@ -4782,6 +4862,64 @@ impl Desktop {
             start = start_label.clone(),
             end = end_label.clone()
         );
+        // Long horizons: centre-time input + month navigation so the user
+        // jumps to the neighbourhood first, then picks days/hours there.
+        let centre_input_key = "taskOverallCentreDraft";
+        let centre_input = self.inline_input(
+            centre_input_key,
+            &format_local_seconds(centre),
+            |this, window, cx| this.apply_overall_centre(window, cx),
+            window,
+            cx,
+        );
+        let centre_draft = centre_input.read(cx).value().to_owned();
+        let centre_parsed = parse_local_seconds(&centre_draft).unwrap_or(centre);
+        let (centre_year, centre_month, ..) =
+            local_parts(centre_parsed).unwrap_or((1970, 1, 1, 0, 0, 0));
+        let (display_year, display_month) = self
+            .tasks
+            .overall_picker_month
+            .unwrap_or((centre_year, centre_month));
+        let month_nav =
+            |label_text: &'static str, anchor_id: &'static str, delta: i32, cx: &mut Context<Self>| {
+                div()
+                    .id(anchor_id)
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.control_face)
+                    .text_size(theme::font(11.))
+                    .text_color(p.muted)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
+                    .child(label_text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let (year, month) = this
+                            .tasks
+                            .overall_picker_month
+                            .unwrap_or((display_year, display_month));
+                        this.tasks.overall_picker_month = Some(shift_month(year, month, delta));
+                        cx.notify();
+                    }))
+            };
+        let month_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(month_nav("‹", "task-overall-prev-month", -1, cx))
+            .child(
+                div()
+                    .font_family(theme::mono_font())
+                    .text_size(theme::font(10.5))
+                    .text_color(p.muted)
+                    .child(format!("{display_year:04}-{display_month:02}")),
+            )
+            .child(month_nav("›", "task-overall-next-month", 1, cx));
         let tab = |end: RangeEnd, id: &'static str, title: String, time: String| {
             let active = target == end;
             div()
@@ -4849,20 +4987,71 @@ impl Desktop {
             .gap(px(4.))
             .max_h(px(86.))
             .overflow_y_scroll();
-        for day in 1..=days {
+        // For short horizons every recorded day is a chip. For long horizons
+        // the day grid becomes a month calendar around the centre time: day
+        // buttons pick a day in the displayed month, mapped onto the same slot
+        // space (slot index = day_index * 24 + hour - 1) so the rest of the
+        // picker keeps working unchanged.
+        let visible_days: Vec<u32> = if long_horizon {
+            let dim = days_in_month(display_year, display_month) as u32;
+            (1..=dim).collect()
+        } else {
+            (1..=days).collect()
+        };
+        // Long horizons: the slot index of day 1 of the displayed month,
+        // relative to the effective anchor. Newer months sit at lower slot
+        // indices (closer to the live end); older months at higher indices.
+        let month_offset_slots: Option<u32> = if long_horizon {
+            let centre_idx = effective_anchor.div_euclid(HOUR_MS);
+            let first_of_month = time::Date::from_calendar_date(
+                display_year,
+                time::Month::try_from(display_month).unwrap_or(time::Month::January),
+                1,
+            )
+            .ok()?;
+            let month_ms = first_of_month.with_hms(0, 0, 0).ok()?.assume_utc().unix_timestamp()
+                * 1000;
+            let offset_hours = (centre_idx - month_ms.div_euclid(HOUR_MS)) / 24;
+            Some(slots.saturating_sub(offset_hours.max(0) as u32).saturating_sub(1))
+        } else {
+            None
+        };
+        for day in &visible_days {
+            let day = *day;
+            let (day_slot, displayed_day) = if long_horizon {
+                let slot = month_offset_slots.unwrap_or(0).saturating_add(day - 1);
+                (slot, format!("{day}"))
+            } else {
+                ((day - 1) * 24, tr!("tasksTimeline.overallDay", day = day))
+            };
             let selected = target_slot.is_some_and(|slot| slot / 24 + 1 == day);
-            let day_start_slot = (day - 1) * 24;
+            let day_start_slot = day_slot * 24;
             let day_end_slot = day_start_slot + 23;
-            let (day_start, _) = overall_slot_bounds(anchor, slots, day_start_slot);
-            let (_, day_end) = overall_slot_bounds(anchor, slots, day_end_slot);
-            let tip = tr!(
-                "tasksTimeline.overallDayTip",
-                day = day,
-                start = format_local_seconds(day_start),
-                end = format_local_seconds(day_end)
-            );
+            let (day_start, _) = overall_slot_bounds(effective_anchor, slots, day_start_slot);
+            let (_, day_end) = overall_slot_bounds(effective_anchor, slots, day_end_slot);
+            let tip = if long_horizon {
+                tr!(
+                    "tasksTimeline.overallMonthDayTip",
+                    year = display_year,
+                    month = display_month,
+                    day = day,
+                    start = format_local_seconds(day_start),
+                    end = format_local_seconds(day_end)
+                )
+            } else {
+                tr!(
+                    "tasksTimeline.overallDayTip",
+                    day = day,
+                    start = format_local_seconds(day_start),
+                    end = format_local_seconds(day_end)
+                )
+            };
             let anchors = self.nav.anchors.clone();
-            let id = SharedString::from(format!("task-overall-day-{day}"));
+            let id = SharedString::from(if long_horizon {
+                format!("task-overall-day-{display_year:04}-{display_month:02}-{day:02}")
+            } else {
+                format!("task-overall-day-{day}")
+            });
             day_grid = day_grid.child(
                 div()
                     .id(id.clone())
@@ -4870,6 +5059,7 @@ impl Desktop {
                     .px(px(6.))
                     .flex()
                     .items_center()
+                    .justify_center()
                     .rounded(px(4.))
                     .border_1()
                     .border_color(if selected {
@@ -4900,7 +5090,7 @@ impl Desktop {
                             if target == RangeEnd::Start { 1 } else { 24 },
                             |slot| slot % 24 + 1,
                         );
-                        let next = (day - 1) * 24 + (hour - 1);
+                        let next = day_slot * 24 + (hour - 1);
                         match target {
                             RangeEnd::Start => this.tasks.overall_picker_start = Some(next),
                             RangeEnd::End => this.tasks.overall_picker_end = Some(next),
@@ -4908,7 +5098,7 @@ impl Desktop {
                         this.tasks.overall_picker_invalid = false;
                         cx.notify();
                     }))
-                    .child(tr!("tasksTimeline.overallDay", day = day))
+                    .child(displayed_day)
                     .child(anchor_probe(id, anchors)),
             );
         }
@@ -5028,6 +5218,41 @@ impl Desktop {
                     ),
             )
             .child(tabs)
+            .when(long_horizon, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .p(px(5.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(p.stroke)
+                        .bg(p.control_face.opacity(0.6))
+                        .child(
+                            div()
+                                .text_size(theme::font(9.5))
+                                .text_color(p.faint)
+                                .child(label("tasksTimeline.overallCentreTitle")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(self.text_field(
+                                    &centre_input,
+                                    widgets::input(&centre_input),
+                                    label("tasksTimeline.rangeInputPlaceholder").into(),
+                                    true,
+                                    window,
+                                    cx,
+                                ))
+                                .child(month_row),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -5042,16 +5267,22 @@ impl Desktop {
                         div()
                             .text_size(theme::font(9.5))
                             .text_color(p.faint)
-                            .child(label("tasksTimeline.overallDaysTitle")),
+                            .child(if long_horizon {
+                                label("tasksTimeline.overallMonthTitle")
+                            } else {
+                                label("tasksTimeline.overallDaysTitle")
+                            }),
                     )
                     .child(day_grid)
-                    .child(
-                        div()
-                            .text_size(theme::font(9.5))
-                            .text_color(p.faint)
-                            .child(label("tasksTimeline.overallHoursTitle")),
-                    )
-                    .child(hour_grid),
+                    .when(!long_horizon, |column| {
+                        column.child(
+                            div()
+                                .text_size(theme::font(9.5))
+                                .text_color(p.faint)
+                                .child(label("tasksTimeline.overallHoursTitle")),
+                        )
+                    })
+                    .when(!long_horizon, |column| column.child(hour_grid)),
             )
             .child(
                 div()
@@ -5166,6 +5397,7 @@ impl Desktop {
             .border_1()
             .border_color(p.stroke_strong)
             .bg(p.raised)
+            .shadow(widgets::flyout_shadow(p.dark))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -5223,6 +5455,7 @@ impl Desktop {
                 "task-follow-notice",
                 self.nav.anchors.clone(),
             ));
+        let scrim = theme::token("scrim", p.dark);
         let layer = div()
             .id("task-follow-notice-layer")
             .relative()
@@ -5231,7 +5464,7 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_center()
-            .bg(p.background.opacity(0.28))
+            .bg(scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
