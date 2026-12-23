@@ -4189,7 +4189,7 @@ impl Desktop {
         let directory = div()
             .w(px(directory_width))
             .flex_shrink_0()
-            .h(px(58.))
+            .h(px(100.))
             .relative()
             .flex()
             .flex_col()
@@ -4236,7 +4236,7 @@ impl Desktop {
                     .child(self.timeline_button(
                         "task-overall-range-open",
                         label("tasksTimeline.overallOpen"),
-                        56.,
+                        44.,
                         Some(label("tasksTimeline.overallHint")),
                         cx.listener(|this, _, _, cx| this.open_overall_picker(cx)),
                     )),
@@ -4245,6 +4245,8 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
                     .truncate()
                     .text_size(theme::font(9.5))
                     .text_color(p.muted)
@@ -4261,7 +4263,7 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_row()
-            .h(px(58.))
+            .h(px(100.))
             .child(track)
             .child(div().w(px(tasks_charts::AXIS_WIDTH)).flex_shrink_0())
             .child(div().w(px(scrollbar::SIZE)).flex_shrink_0());
