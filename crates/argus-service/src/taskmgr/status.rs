@@ -338,7 +338,10 @@ pub fn status() -> Result<Status> {
     let protected = (|| {
         let parent_dir = machine.dir.parent().ok_or(87u32)?;
         let parent = security::protect_directory(parent_dir, &machine.dir)?;
-        let dir = security::protect_directory(&machine.dir, &machine.dir)?;
+        // The privileged-service subdirectory is optional: when it is absent
+        // (error 2/3) the caller classifies the state below (NeedsService,
+        // ServiceDamaged, …). Log only a real refusal of something present.
+        let dir = security::protect_present(&machine.dir, &machine.dir)?;
         Ok::<_, u32>((parent, dir))
     })();
     let _pins = match protected {
