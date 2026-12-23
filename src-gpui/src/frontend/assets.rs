@@ -189,6 +189,10 @@ product_icons! {
     "ThermometerIcon" => Thermometer,
     "MoonIcon" => Moon,
     "SquareDashedIcon" => SquareDashed,
+    // Task timeline hatch style toggle: a frame for the inset style, dashed
+    // side bands for the outside style.
+    "FrameIcon" => Frame,
+    "PanelLeftRightDashedIcon" => PanelLeftRightDashed,
     "FitWidthIcon" => MoveHorizontal,
     "OrderIcon" => ListOrdered,
     "SortAscendingIcon" => ArrowUpNarrowWide,

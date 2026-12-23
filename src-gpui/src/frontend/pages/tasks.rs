@@ -415,6 +415,76 @@ fn hatch_span_lines(ms: i64) -> (String, String) {
     }
 }
 
+/// Rough rendered width of a tabular label at `font_size`: ASCII glyphs are
+/// about half an em (a space narrower), CJK glyphs a full em.
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|c| {
+            if c == ' ' {
+                font_size * 0.3
+            } else if c.is_ascii() {
+                font_size * 0.55
+            } else {
+                font_size
+            }
+        })
+        .sum()
+}
+
+/// Red duration label drawn inside a hatch strip. The outside style stacks the
+/// day line over the hour/minute line; the inset style keeps a single line.
+fn hatch_label(
+    p: Palette,
+    day_line: &str,
+    hm_line: &str,
+    single_line: &str,
+    outside: bool,
+) -> AnyElement {
+    let mut label = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_size(theme::font(8.5))
+        .line_height(px(10.))
+        .font_weight(theme::LABEL_WEIGHT)
+        .font_features(theme::tabular())
+        .text_color(p.danger)
+        .whitespace_nowrap();
+    if outside && !day_line.is_empty() {
+        label = label
+            .gap(px(0.5))
+            .child(day_line.to_owned())
+            .child(hm_line.to_owned());
+    } else {
+        let text = if outside { hm_line } else { single_line };
+        label = label.child(text.to_owned());
+    }
+    label.into_any_element()
+}
+
+/// Small box shown above the date/time chip when the chip covers the hatch
+/// label, so the duration stays readable while the hatch lines show over it.
+fn hatch_chip_label(p: Palette, text: &str) -> AnyElement {
+    div()
+        .h(px(14.))
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(p.stroke_strong)
+        .bg(p.raised)
+        .text_size(theme::font(8.5))
+        .font_weight(theme::LABEL_WEIGHT)
+        .font_features(theme::tabular())
+        .text_color(p.danger)
+        .whitespace_nowrap()
+        .child(text.to_owned())
+        .into_any_element()
+}
+
 const HOUR_MS: i64 = 3_600_000;
 
 /// Recorded days beyond which the day/hour grid is too long to scroll through;
@@ -1543,9 +1613,11 @@ impl Desktop {
         overall.end_ms >= horizon && selected.end_ms >= horizon
     }
 
-    /// Left and right hatched regions on the overall track: time outside the
-    /// recent live window (more than an hour before the oldest record or more
-    /// than an hour behind the latest time).
+    /// Left and right hatched regions on the overall track. In the inset
+    /// style these are the times outside the recent live window (more than an
+    /// hour before the oldest record or more than an hour behind the latest
+    /// time). In the outside style they are the times outside the dragged
+    /// selection within the overall range; an empty side is not drawn.
     pub(in crate::frontend) fn range_hatches(
         &self,
         overview: &TaskOverview,
@@ -1557,6 +1629,13 @@ impl Desktop {
             .timeline_window(overview)
             .unwrap_or(overall)
             .clamped_within(&overall);
+        if self.tasks.hatch_outside {
+            let left = (selected.start_ms > overall.start_ms)
+                .then(|| (overall.start_ms, selected.start_ms));
+            let right = (selected.end_ms < overall.end_ms)
+                .then(|| (selected.end_ms, overall.end_ms));
+            return (left, right, None);
+        }
         let latest = Self::latest_activity(overview);
         let earliest = Self::recorded_extent(overview)
             .map(|(start, _)| start)
@@ -3017,7 +3096,11 @@ impl Desktop {
                     ))
                     .child(self.timeline_icon_button(
                         "timeline-hatch-toggle",
-                        if self.tasks.hatch_outside { "InboxIcon" } else { "FrameIcon" },
+                        if self.tasks.hatch_outside {
+                            "FrameIcon"
+                        } else {
+                            "PanelLeftRightDashedIcon"
+                        },
                         Some(if self.tasks.hatch_outside {
                             label("tasksTimeline.hatchInside")
                         } else {
@@ -3685,173 +3768,259 @@ impl Desktop {
         );
         let (hatch_left, hatch_right, hatch_right_edge) = self.range_hatches(overview);
         let outside = self.tasks.hatch_outside;
-        for (id, range) in [
-            ("task-range-hatch-left", hatch_left),
-            ("task-range-hatch-right", hatch_right),
+        let track_width = bounds
+            .get()
+            .map_or(timeline_plot_width, |bounds: Bounds<Pixels>| {
+                f32::from(bounds.size.width)
+            });
+        let chip_width = |key: &str| -> f32 {
+            self.nav
+                .anchors
+                .borrow()
+                .get(key)
+                .map_or(46., |bounds| f32::from(bounds.size.width))
+        };
+        let start_chip_w = chip_width("task-range-start");
+        let end_chip_w = chip_width("task-range-end");
+        let start_chip_rect = (
+            start_frac * track_width - 7. - start_chip_w,
+            start_frac * track_width - 7.,
+        );
+        let end_chip_rect = (
+            end_frac * track_width + 7.,
+            end_frac * track_width + 7. + end_chip_w,
+        );
+        let mut hatch_overlays: Vec<AnyElement> = Vec::new();
+        let mut chip_labels: Vec<AnyElement> = Vec::new();
+        for (id, range, chip, side) in [
+            ("task-range-hatch-left", hatch_left, start_chip_rect, true),
+            ("task-range-hatch-right", hatch_right, end_chip_rect, false),
         ] {
             let Some((from, to)) = range.filter(|(from, to)| to > from) else {
                 continue;
             };
             let left = full.fraction_at(from);
             let width = (full.fraction_at(to) - left).max(0.004);
-            // Outside style: two constant-width lines. Inside style: single
-            // span text, no fixed width (the original inset look).
+            let hx0 = left * track_width;
+            let hx1 = hx0 + width * track_width;
             let span_ms = to.saturating_sub(from);
             let (day_line, hm_line) = hatch_span_lines(span_ms);
             let single_line = format_hatch_span(span_ms);
+            let label_w = if outside {
+                estimate_text_width(&day_line, 8.5).max(estimate_text_width(&hm_line, 8.5))
+            } else {
+                estimate_text_width(&single_line, 8.5)
+            };
+            // The label stays at the outer end of the strip so dragging the
+            // handle does not pull it along. When the chip reaches it, the
+            // label moves into a box above the chip instead.
+            let (label_x0, label_x1) = if side {
+                (hx0 + 2., hx0 + 2. + label_w)
+            } else {
+                (hx1 - 2. - label_w, hx1 - 2.)
+            };
+            let covered = label_x1 > chip.0 && label_x0 < chip.1;
+            let chip_on_hatch = hx0 < chip.1 && hx1 > chip.0;
             let hatch_color = p.muted;
             let anchors = self.nav.anchors.clone();
-            track = track.child(
-                div()
-                    .id(id)
-                    .absolute()
-                    .top(px(34.))
-                    .bottom(px(2.))
-                    .left(relative(left))
-                    .w(relative(width))
-                    .overflow_hidden()
-                    .rounded(px(4.))
-                    .child(
-                        canvas(
-                            |bounds, _, _| bounds,
-                            move |bounds, _, window, _| {
-                                paint_diagonal_hatch(window, bounds, hatch_color);
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
+            let mut hatch = div()
+                .id(id)
+                .absolute()
+                .top(px(34.))
+                .bottom(px(2.))
+                .left(relative(left))
+                .w(relative(width))
+                .overflow_hidden()
+                .rounded(px(4.))
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            paint_diagonal_hatch(window, bounds, hatch_color);
+                        },
                     )
-                    .child(if outside {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(0.5))
-                            .px(px(2.))
-                            .text_size(theme::font(8.5))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .font_features(theme::tabular())
-                            .text_color(p.danger)
-                            .whitespace_nowrap()
-                            .w(px(84.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .h(px(10.))
-                                    .child(if day_line.is_empty() {
-                                        div()
-                                    } else {
-                                        div().child(day_line)
-                                    }),
+                    .absolute()
+                    .inset_0(),
+                );
+            if !covered {
+                hatch = hatch.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .when(side, |d| d.left(px(2.)))
+                        .when(!side, |d| d.right(px(2.)))
+                        .flex()
+                        .items_center()
+                        .child(hatch_label(p, &day_line, &hm_line, &single_line, outside)),
+                );
+            }
+            hatch = hatch.child(anchor_probe(id, anchors));
+            track = track.child(hatch);
+            if chip_on_hatch {
+                // Repaint the diagonal lines over the chip so the hatch stays
+                // visible where the date/time control covers it.
+                let chip_off = chip.0 - hx0;
+                let chip_span = chip.1 - chip.0;
+                let hatch_color = p.muted;
+                hatch_overlays.push(
+                    div()
+                        .absolute()
+                        .top(px(34.))
+                        .bottom(px(2.))
+                        .left(relative(left))
+                        .w(relative(width))
+                        .child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, window, _| {
+                                    let x0 = (bounds.left() + px(chip_off)).max(bounds.left());
+                                    let x1 = (bounds.left() + px(chip_off + chip_span))
+                                        .min(bounds.right());
+                                    if x1 <= x0 {
+                                        return;
+                                    }
+                                    let mask = gpui_kit::gpui::ContentMask {
+                                        bounds: Bounds::from_corners(
+                                            gpui_kit::gpui::point(x0, bounds.top()),
+                                            gpui_kit::gpui::point(x1, bounds.bottom()),
+                                        ),
+                                    };
+                                    window.with_content_mask(Some(mask), |window| {
+                                        paint_diagonal_hatch(window, bounds, hatch_color);
+                                    });
+                                },
                             )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .h(px(10.))
-                                    .child(hm_line),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
                             .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .px(px(2.))
-                            .text_size(theme::font(8.5))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .font_features(theme::tabular())
-                            .text_color(p.danger)
-                            .whitespace_nowrap()
-                            .child(single_line)
-                            .into_any_element()
-                    })
-                    .child(anchor_probe(id, anchors)),
-            );
+                            .inset_0(),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if covered {
+                let text = format_hatch_span(span_ms);
+                let chip_w = if side { start_chip_w } else { end_chip_w };
+                let label_anchor = if side {
+                    "task-range-hatch-left-label"
+                } else {
+                    "task-range-hatch-right-label"
+                };
+                chip_labels.push(
+                    div()
+                        .absolute()
+                        .top(px(18.))
+                        .when(side, |d| d.right(relative(1. - start_frac)).mr(px(7.)))
+                        .when(!side, |d| d.left(relative(end_frac)).ml(px(7.)))
+                        .min_w(px(chip_w))
+                        .child(hatch_chip_label(p, &text))
+                        .child(anchor_probe(label_anchor, self.nav.anchors.clone()))
+                        .into_any_element(),
+                );
+            }
         }
         if let Some(ms) = hatch_right_edge {
             let (day_line, hm_line) = hatch_span_lines(ms);
+            let single_line = format_hatch_span(ms);
             let hatch_color = p.muted;
             let anchors = self.nav.anchors.clone();
-            track = track.child(
-                div()
-                    .id("task-range-hatch-right")
-                    .absolute()
-                    .top(px(34.))
-                    .bottom(px(2.))
-                    .right(px(1.))
-                    .w(if outside { px(84.) } else { px(52.) })
-                    .overflow_hidden()
-                    .rounded(px(4.))
-                    .child(
-                        canvas(
-                            |bounds, _, _| bounds,
-                            move |bounds, _, window, _| {
-                                paint_diagonal_hatch(window, bounds, hatch_color);
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
+            let edge_w = if outside { 84. } else { 52. };
+            let hx1 = track_width - 1.;
+            let hx0 = hx1 - edge_w;
+            let label_w = if outside {
+                estimate_text_width(&day_line, 8.5).max(estimate_text_width(&hm_line, 8.5))
+            } else {
+                estimate_text_width(&single_line, 8.5)
+            };
+            let covered = hx1 - 2. > end_chip_rect.0 && hx1 - 2. - label_w < end_chip_rect.1;
+            let chip_on_hatch = hx0 < end_chip_rect.1 && hx1 > end_chip_rect.0;
+            let mut hatch = div()
+                .id("task-range-hatch-right")
+                .absolute()
+                .top(px(34.))
+                .bottom(px(2.))
+                .right(px(1.))
+                .w(px(edge_w))
+                .overflow_hidden()
+                .rounded(px(4.))
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            paint_diagonal_hatch(window, bounds, hatch_color);
+                        },
                     )
-                    .child(if outside {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(0.5))
-                            .px(px(2.))
-                            .text_size(theme::font(8.5))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .font_features(theme::tabular())
-                            .text_color(p.danger)
-                            .whitespace_nowrap()
-                            .w(px(84.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .h(px(10.))
-                                    .child(if day_line.is_empty() {
-                                        div()
-                                    } else {
-                                        div().child(day_line)
-                                    }),
+                    .absolute()
+                    .inset_0(),
+                );
+            if !covered {
+                hatch = hatch.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .right(px(2.))
+                        .flex()
+                        .items_center()
+                        .child(hatch_label(p, &day_line, &hm_line, &single_line, outside)),
+                );
+            }
+            hatch = hatch.child(anchor_probe("task-range-hatch-right", anchors));
+            track = track.child(hatch);
+            if chip_on_hatch {
+                let chip_off = end_chip_rect.0 - hx0;
+                let chip_span = end_chip_rect.1 - end_chip_rect.0;
+                let hatch_color = p.muted;
+                hatch_overlays.push(
+                    div()
+                        .absolute()
+                        .top(px(34.))
+                        .bottom(px(2.))
+                        .right(px(1.))
+                        .w(px(edge_w))
+                        .child(
+                            canvas(
+                                |bounds, _, _| bounds,
+                                move |bounds, _, window, _| {
+                                    let x0 = (bounds.left() + px(chip_off)).max(bounds.left());
+                                    let x1 = (bounds.left() + px(chip_off + chip_span))
+                                        .min(bounds.right());
+                                    if x1 <= x0 {
+                                        return;
+                                    }
+                                    let mask = gpui_kit::gpui::ContentMask {
+                                        bounds: Bounds::from_corners(
+                                            gpui_kit::gpui::point(x0, bounds.top()),
+                                            gpui_kit::gpui::point(x1, bounds.bottom()),
+                                        ),
+                                    };
+                                    window.with_content_mask(Some(mask), |window| {
+                                        paint_diagonal_hatch(window, bounds, hatch_color);
+                                    });
+                                },
                             )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .h(px(10.))
-                                    .child(hm_line),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
                             .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .px(px(2.))
-                            .text_size(theme::font(8.5))
-                            .font_weight(theme::LABEL_WEIGHT)
-                            .font_features(theme::tabular())
-                            .text_color(p.danger)
-                            .whitespace_nowrap()
-                            .child(format_hatch_span(ms))
-                            .into_any_element()
-                    })
-                    .child(anchor_probe("task-range-hatch-right", anchors)),
-            );
+                            .inset_0(),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if covered {
+                let text = format_hatch_span(ms);
+                chip_labels.push(
+                    div()
+                        .absolute()
+                        .top(px(18.))
+                        .left(relative(end_frac))
+                        .ml(px(7.))
+                        .min_w(px(end_chip_w))
+                        .child(hatch_chip_label(p, &text))
+                        .child(anchor_probe(
+                            "task-range-hatch-right-label",
+                            self.nav.anchors.clone(),
+                        ))
+                        .into_any_element(),
+                );
+            }
         }
         let span_text = format_hatch_span(selected.end_ms.saturating_sub(selected.start_ms));
         let selection = div()
@@ -4135,6 +4304,12 @@ impl Desktop {
                 }
             }));
         track = track.child(start_chip).child(end_chip).child(follow_toggle);
+        for overlay in hatch_overlays {
+            track = track.child(overlay);
+        }
+        for label in chip_labels {
+            track = track.child(label);
+        }
         let bounds_down = bounds.clone();
         let bounds_move = bounds.clone();
         let snap_points_move = snap_points.clone();

@@ -704,10 +704,13 @@ impl Desktop {
                 "nextMonth": rect("task-overall-next-month"),
             },
             "rangeHatches": {
+                "outside": self.tasks.hatch_outside,
                 "left": hatch_json(hatch_left),
                 "right": right_hatch,
                 "leftRect": rect("task-range-hatch-left"),
                 "rightRect": rect("task-range-hatch-right"),
+                "leftLabel": rect("task-range-hatch-left-label"),
+                "rightLabel": rect("task-range-hatch-right-label"),
             },
             "fileStrip": file_strip,
             "timelineLogos": timeline_logos,
