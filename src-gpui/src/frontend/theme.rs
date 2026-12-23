@@ -265,14 +265,14 @@ pub fn apply(mode: ThemeMode, window: &mut Window, cx: &mut App) {
     tokens.colors.primary = color("accent");
     // The eye-comfort palette keeps its own amber accent instead of the system
     // accent colour, which would otherwise bring blue controls into the warm theme.
-    if !eye() {
-        if let Some(accent) = argus_core::theme::accent_colors() {
-            tokens.colors.primary = parse_color(if mode == ThemeMode::Dark {
-                &accent.light2
-            } else {
-                &accent.dark1
-            });
-        }
+    if !eye()
+        && let Some(accent) = argus_core::theme::accent_colors()
+    {
+        tokens.colors.primary = parse_color(if mode == ThemeMode::Dark {
+            &accent.light2
+        } else {
+            &accent.dark1
+        });
     }
     tokens.colors.primary_foreground = color("on-accent");
     tokens.colors.secondary = color("control");

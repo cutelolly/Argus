@@ -17,6 +17,11 @@ use widgets::{ButtonExt, Tone};
 mod applications;
 use applications::{AppColumn, AppResize, AppSort};
 
+/// The three hatch spans returned by `range_hatches`: the left outside
+/// region, the right outside region, and (in the inset style) the right edge
+/// where a duration label is docked.
+type RangeHatches = (Option<(i64, i64)>, Option<(i64, i64)>, Option<i64>);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum TaskRangeMode {
     #[default]
@@ -1621,7 +1626,7 @@ impl Desktop {
     pub(in crate::frontend) fn range_hatches(
         &self,
         overview: &TaskOverview,
-    ) -> (Option<(i64, i64)>, Option<(i64, i64)>, Option<i64>) {
+    ) -> RangeHatches {
         let Some(overall) = self.overall_window(overview) else {
             return (None, None, None);
         };
@@ -1631,9 +1636,9 @@ impl Desktop {
             .clamped_within(&overall);
         if self.tasks.hatch_outside {
             let left = (selected.start_ms > overall.start_ms)
-                .then(|| (overall.start_ms, selected.start_ms));
+                .then_some((overall.start_ms, selected.start_ms));
             let right = (selected.end_ms < overall.end_ms)
-                .then(|| (selected.end_ms, overall.end_ms));
+                .then_some((selected.end_ms, overall.end_ms));
             return (left, right, None);
         }
         let latest = Self::latest_activity(overview);
@@ -4367,16 +4372,13 @@ impl Desktop {
         // Overall range: start/end each stack date on top of time; the span is
         // shown below the arrow in an accent color using compact units.
         let overall_parts: Option<(String, String, String, String, String)> =
-            self.overall_window(&overview_for_row).map_or_else(
-                || None,
-                |window| {
-                    let (start_date, start_time) = chip_lines(window.start_ms);
-                    let (end_date, end_time) = chip_lines(window.end_ms);
-                    let span_ms = window.end_ms.saturating_sub(window.start_ms);
-                    let span_text = format_hatch_span_short(span_ms);
-                    Some((start_date, start_time, end_date, end_time, span_text))
-                },
-            );
+            self.overall_window(&overview_for_row).and_then(|window| {
+                let (start_date, start_time) = chip_lines(window.start_ms);
+                let (end_date, end_time) = chip_lines(window.end_ms);
+                let span_ms = window.end_ms.saturating_sub(window.start_ms);
+                let span_text = format_hatch_span_short(span_ms);
+                Some((start_date, start_time, end_date, end_time, span_text))
+            });
         let bounds_cell = self.tasks.overall_row_bounds.clone();
         let directory = div()
             .w(px(directory_width))
