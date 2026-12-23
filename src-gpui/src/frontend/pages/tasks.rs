@@ -4233,20 +4233,44 @@ impl Desktop {
                             .text_color(p.faint)
                             .child(tr!("tasksTimeline.overallRecordDays", days = days)),
                     )
-                    .child(self.timeline_button(
-                        "task-overall-range-open",
-                        label("tasksTimeline.overallOpen"),
-                        44.,
-                        Some(label("tasksTimeline.overallHint")),
-                        cx.listener(|this, _, _, cx| this.open_overall_picker(cx)),
-                    )),
+                    .child({
+                        let anchors = self.nav.anchors.clone();
+                        div()
+                            .id("task-overall-range-open")
+                            .relative()
+                            .flex_shrink_0()
+                            .h(px(20.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(p.stroke)
+                            .bg(p.control_face)
+                            .text_size(theme::font(9.5))
+                            .text_color(p.muted)
+                            .cursor_pointer()
+                            .overflow_hidden()
+                            .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
+                            .tooltip({
+                                let tip = label("tasksTimeline.overallHint");
+                                move |window, cx| widgets::tooltip(tip.clone(), window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.open_overall_picker(cx)))
+                            .child(label("tasksTimeline.overallOpen"))
+                            .child(anchor_probe(
+                                "task-overall-range-open",
+                                anchors,
+                            ))
+                    }),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(6.))
+                    .top(px(58.))
                     .truncate()
                     .text_size(theme::font(9.5))
                     .text_color(p.muted)
