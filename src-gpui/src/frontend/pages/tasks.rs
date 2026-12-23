@@ -3547,7 +3547,7 @@ impl Desktop {
             .relative()
             .flex_1()
             .min_w_0()
-            .h(px(100.))
+            .h(px(58.))
             .cursor_pointer()
             .child(
                 canvas(
@@ -4188,7 +4188,7 @@ impl Desktop {
         let directory = div()
             .w(px(directory_width))
             .flex_shrink_0()
-            .h(px(100.))
+            .h(px(58.))
             .relative()
             .flex()
             .flex_col()
@@ -4306,7 +4306,7 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_row()
-            .h(px(100.))
+            .h(px(58.))
             .child(track)
             .child(div().w(px(tasks_charts::AXIS_WIDTH)).flex_shrink_0())
             .child(div().w(px(scrollbar::SIZE)).flex_shrink_0());
