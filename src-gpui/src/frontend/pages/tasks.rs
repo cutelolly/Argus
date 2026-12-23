@@ -370,6 +370,24 @@ fn format_hatch_span(ms: i64) -> String {
     }
 }
 
+/// Compact span using English unit abbreviations (d/h/m/s) to minimise width.
+fn format_hatch_span_short(ms: i64) -> String {
+    let seconds = (ms.max(0) / 1000) as u64;
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    let secs = seconds % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// Split a hatch span into two constant-width lines for the centre overlay:
 /// the day line on top and the hour/minute line below. Keeps the label box a
 /// fixed size regardless of whether the range is minutes, hours, or days.
@@ -4170,17 +4188,17 @@ impl Desktop {
             );
         let overview_for_row = overview.clone();
         let days = self.recorded_days();
-        // Time-only overall range: start/end times on one row, the span shown
-        // below the arrow in an accent color.
-        let overall_parts: Option<(String, String, String)> =
+        // Overall range: start/end each stack date on top of time; the span is
+        // shown below the arrow in an accent color using compact units.
+        let overall_parts: Option<(String, String, String, String, String)> =
             self.overall_window(&overview_for_row).map_or_else(
                 || None,
                 |window| {
-                    let (_, start_time) = chip_lines(window.start_ms);
-                    let (_, end_time) = chip_lines(window.end_ms);
+                    let (start_date, start_time) = chip_lines(window.start_ms);
+                    let (end_date, end_time) = chip_lines(window.end_ms);
                     let span_ms = window.end_ms.saturating_sub(window.start_ms);
-                    let span_text = format_hatch_span(span_ms);
-                    Some((start_time, end_time, span_text))
+                    let span_text = format_hatch_span_short(span_ms);
+                    Some((start_date, start_time, end_date, end_time, span_text))
                 },
             );
         let bounds_cell = self.tasks.overall_row_bounds.clone();
@@ -4277,16 +4295,28 @@ impl Desktop {
                     .line_height(px(10.))
                     .font_features(theme::tabular())
                     .whitespace_nowrap()
-                    .child(if let Some((start_time, end_time, span_text)) = overall_parts {
+                    .child(if let Some((start_date, start_time, end_date, end_time, span_text)) = overall_parts {
                         div()
                             .flex()
                             .flex_row()
-                            .items_center()
-                            .gap(px(6.))
+                            .items_start()
+                            .gap(px(4.))
                             .child(
                                 div()
-                                    .text_color(p.ink.opacity(0.9))
-                                    .child(start_time),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(8.))
+                                            .text_color(p.faint)
+                                            .child(start_date),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.ink.opacity(0.9))
+                                            .child(start_time),
+                                    ),
                             )
                             .child(
                                 div()
@@ -4307,8 +4337,20 @@ impl Desktop {
                             )
                             .child(
                                 div()
-                                    .text_color(p.ink.opacity(0.9))
-                                    .child(end_time),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(8.))
+                                            .text_color(p.faint)
+                                            .child(end_date),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.ink.opacity(0.9))
+                                            .child(end_time),
+                                    ),
                             )
                             .into_any_element()
                     } else {
