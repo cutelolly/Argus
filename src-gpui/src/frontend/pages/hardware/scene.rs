@@ -2,6 +2,7 @@
 //! status glow, part decorations, label leaders and the readings shown in
 //! the part detail card.
 use super::*;
+use super::rear_io::{paint_rear_io, RearIo};
 use argus_core::hardware::BoardMetricKind;
 use argus_core::tr;
 use argus_view_logic::hardware_scene::binding::{board_counts, part_visuals};
@@ -215,7 +216,12 @@ fn project_quad_face(
     Some(out)
 }
 
-fn fill_polygon(window: &mut Window, origin: Point<Pixels>, points: &[ScreenPoint], color: Hsla) {
+pub(super) fn fill_polygon(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    points: &[ScreenPoint],
+    color: Hsla,
+) {
     if points.len() < 3 {
         return;
     }
@@ -230,7 +236,7 @@ fn fill_polygon(window: &mut Window, origin: Point<Pixels>, points: &[ScreenPoin
     }
 }
 
-fn stroke_polygon(
+pub(super) fn stroke_polygon(
     window: &mut Window,
     origin: Point<Pixels>,
     points: &[ScreenPoint],
@@ -304,7 +310,7 @@ fn look_color(color: [u8; 3]) -> Hsla {
 }
 
 /// Darkens (or lightens) a colour's lightness for shaded faces.
-fn shade(color: Hsla, factor: f32) -> Hsla {
+pub(super) fn shade(color: Hsla, factor: f32) -> Hsla {
     Hsla {
         l: (color.l * factor).clamp(0., 1.),
         ..color
@@ -312,7 +318,7 @@ fn shade(color: Hsla, factor: f32) -> Hsla {
 }
 
 /// The realistic colour of a static board detail.
-fn detail_color(color: DetailColor) -> Hsla {
+pub(super) fn detail_color(color: DetailColor) -> Hsla {
     match color {
         DetailColor::Trace => rgb(0x333941).opacity(0.85).into(),
         DetailColor::Silk => rgb(0xd9dee5).opacity(0.5).into(),
@@ -915,6 +921,11 @@ fn paint_deco(
         // toward x negative, so we project the left face (x min, indices
         // [0, 3, 7, 4]) and bilinear-interpolate decals onto it.
         PartDeco::ProArtRearShield => {
+            // The panel plate lives on the outward x-min face only; hide it
+            // (instead of flipping it forward) while the board turns around.
+            if camera.eye().x >= volume.min().x {
+                return;
+            }
             // Metallic brushed backdrop — a slightly inset plate so the PCB
             // edge shows as a dark bezel around it.
             let corners = volume.corners();
@@ -933,11 +944,20 @@ fn paint_deco(
             ];
             fill_polygon(window, origin, &plate, metal.opacity(0.92));
             stroke_polygon(window, origin, &plate, 0.8, ink.opacity(0.25), true);
-            // Subtle brushed streaks.
+            // Brushed streaks vary slightly in brightness for a spun-metal
+            // look instead of a flat grey plate.
             for t in 0..16 {
                 let v = 0.08 + t as f32 * 0.054;
                 let line = [bilinear(&rear, 0.06, v), bilinear(&rear, 0.94, v)];
-                stroke_polygon(window, origin, &line, 0.4, ink.opacity(0.07), false);
+                let alpha = if t % 2 == 0 { 0.09 } else { 0.05 };
+                stroke_polygon(
+                    window,
+                    origin,
+                    &line,
+                    0.4,
+                    ink.opacity(alpha),
+                    false,
+                );
             }
             // Vertical ProArt gold logo strip along the left edge of the plate.
             let gold = detail_color(DetailColor::Gold);
@@ -951,6 +971,22 @@ fn paint_deco(
             // Gold dividing line between ProArt strip and ports area.
             let rule = [bilinear(&rear, 0.15, 0.05), bilinear(&rear, 0.15, 0.95)];
             stroke_polygon(window, origin, &rule, 0.8, gold.opacity(0.7), false);
+            // Four shield mounting screws at the plate corners.
+            let screw_r = 0.022;
+            for (u, v) in [(0.035, 0.06), (0.035, 0.94), (0.965, 0.06), (0.965, 0.94)] {
+                let screw: Vec<ScreenPoint> = (0..12)
+                    .map(|index| {
+                        let angle = std::f32::consts::TAU * index as f32 / 12.;
+                        bilinear(
+                            &rear,
+                            (u + screw_r * angle.cos()).clamp(0., 1.),
+                            (v + screw_r * angle.sin()).clamp(0., 1.),
+                        )
+                    })
+                    .collect();
+                fill_polygon(window, origin, &screw, shade(metal, 0.55));
+                stroke_polygon(window, origin, &screw, 0.5, ink.opacity(0.4), true);
+            }
         }
         PartDeco::IoAntenna => {
             let corners = volume.corners();
@@ -3212,6 +3248,17 @@ pub(super) fn paint_scene(
                     fill_polygon(window, origin, &expanded(&top, 1.08), color.opacity(0.16));
                 }
                 let chassis = role == ColorRole::Chassis;
+                let rear_io = (model.form == DeviceForm::Board && !chassis)
+                    .then(|| RearIo::from_deco(deco))
+                    .flatten();
+                if let Some(port) = rear_io {
+                    // Rear-panel connectors use their own solid 3D models whose
+                    // openings and details stay flush on the outward face.
+                    paint_rear_io(
+                        window, origin, camera, width, height, &volume, port, &visual, color,
+                        palette,
+                    );
+                } else {
                 let mut side_x_color = if chassis {
                     shade(color, 0.82)
                 } else if eye.x > center.x {
@@ -3339,17 +3386,20 @@ pub(super) fn paint_scene(
                         height,
                     );
                 }
-                if matches!(
-                    part,
-                    PartId::Nic(_)
-                        | PartId::IoDp(_)
-                        | PartId::IoHdmi
-                        | PartId::IoTypeC(_)
-                        | PartId::IoUsbA(_)
-                        | PartId::IoAudio(_)
-                        | PartId::IoAntenna(_)
-                        | PartId::IoBiosFlashback
-                ) {
+                }
+                if rear_io.is_none()
+                    && matches!(
+                        part,
+                        PartId::Nic(_)
+                            | PartId::IoDp(_)
+                            | PartId::IoHdmi
+                            | PartId::IoTypeC(_)
+                            | PartId::IoUsbA(_)
+                            | PartId::IoAudio(_)
+                            | PartId::IoAntenna(_)
+                            | PartId::IoBiosFlashback
+                    )
+                {
                     paint_io_status_indicator(
                         window,
                         origin,

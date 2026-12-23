@@ -10,6 +10,9 @@ pub const BOARD_HALF: f32 = 12.;
 /// The reference board is standard ATX: 244 mm wide by 305 mm deep.
 pub const BOARD_DEPTH_SCALE: f32 = 1.25;
 pub const BOARD_DEPTH: f32 = BOARD_HALF * 2. * BOARD_DEPTH_SCALE;
+/// Outer face of the rear I/O shield: every rear port emerges toward -x from
+/// this plane, so its opening points away from the board.
+pub const REAR_IO_PANEL_X: f32 = -12.05;
 pub const MAX_RAM_SLOTS: u8 = 4;
 /// M.2 bays and SATA drive trays the board can show.
 pub const M2_BAYS: u8 = 4;
@@ -1037,9 +1040,10 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
     // --- ProArt Z790 rear I/O shield: metallic backdrop with every port.
     // The panel is a horizontal strip on the board's left edge, x ≈ -11.5,
     // protruding to the left of the PCB. All ports open toward x negative,
-    // so their openings project onto the z-y plane of the scene.
-    let io_shield_center = Vec3::new(-11.55, 0.9, -5.75);
-    let io_shield_size = Vec3::new(1.0, 1.8, 10.1);
+    // so their openings face away from the board and project onto the z-y
+    // plane of the rear panel face.
+    let io_shield_center = Vec3::new(REAR_IO_PANEL_X + 0.5, 0.94, -5.75);
+    let io_shield_size = Vec3::new(1.0, 1.88, 12.5);
     parts.push(PartShape {
         id: PartId::Io,
         role: ColorRole::Connector,
@@ -1049,10 +1053,9 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         empty: false,
     });
 
-    // Every port box protrudes to the left of the PCB, centred on the shield's
-    // outer face. IO_X is the approximate x of the port's opening.
+    // Every port box protrudes to the left of the PCB so its opening plane
+    // (x min) sits outside the shield face at REAR_IO_PANEL_X.
     const IO_X: f32 = -12.1;
-    // Port opening lies roughly between y=0.55 and y=1.25 on the shield face.
 
     // --- Upper row of IO shield (top of the horizontal strip) -------------
     // DisplayPort IN 1 — top-left on the shield.
@@ -1060,10 +1063,10 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         id: PartId::IoDp(0),
         role: ColorRole::Connector,
         boxes: vec![Box3::new(
-            Vec3::new(IO_X, 1.10, -10.3),
-            Vec3::new(0.55, 0.58, 0.8),
+            Vec3::new(IO_X, 1.44, -10.3),
+            Vec3::new(0.62, 0.56, 0.92),
         )],
-        anchor: Vec3::new(IO_X - 0.5, 1.7, -10.3),
+        anchor: Vec3::new(IO_X - 0.45, 2.06, -10.3),
         deco: PartDeco::IoDp,
         empty: false,
     });
@@ -1073,10 +1076,10 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         id: PartId::IoHdmi,
         role: ColorRole::Connector,
         boxes: vec![Box3::new(
-            Vec3::new(IO_X, 1.02, -9.5),
-            Vec3::new(0.60, 0.56, 0.95),
+            Vec3::new(IO_X, 1.12, -9.5),
+            Vec3::new(0.64, 0.48, 1.0),
         )],
-        anchor: Vec3::new(IO_X - 0.55, 1.65, -9.5),
+        anchor: Vec3::new(IO_X - 0.5, 1.95, -9.5),
         deco: PartDeco::IoHdmi,
         empty: false,
     });
@@ -1085,10 +1088,10 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         id: PartId::IoTypeC(0),
         role: ColorRole::Connector,
         boxes: vec![Box3::new(
-            Vec3::new(IO_X, 1.08, -8.6),
-            Vec3::new(0.52, 0.58, 0.78),
+            Vec3::new(IO_X, 1.15, -8.6),
+            Vec3::new(0.55, 0.36, 0.86),
         )],
-        anchor: Vec3::new(IO_X - 0.5, 1.7, -8.6),
+        anchor: Vec3::new(IO_X - 0.45, 1.72, -8.6),
         deco: PartDeco::IoTypeC,
         empty: false,
     });
@@ -1100,9 +1103,9 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         role: ColorRole::Connector,
         boxes: vec![Box3::new(
             Vec3::new(IO_X, 0.82, -10.3),
-            Vec3::new(0.55, 0.58, 0.8),
+            Vec3::new(0.62, 0.56, 0.92),
         )],
-        anchor: Vec3::new(IO_X - 0.5, 1.4, -10.3),
+        anchor: Vec3::new(IO_X - 0.45, 1.44, -10.3),
         deco: PartDeco::IoDp,
         empty: false,
     });
@@ -1111,27 +1114,28 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         id: PartId::IoTypeC(1),
         role: ColorRole::Connector,
         boxes: vec![Box3::new(
-            Vec3::new(IO_X, 0.82, -8.6),
-            Vec3::new(0.52, 0.58, 0.78),
+            Vec3::new(IO_X, 0.73, -8.6),
+            Vec3::new(0.55, 0.36, 0.86),
         )],
-        anchor: Vec3::new(IO_X - 0.5, 1.4, -8.6),
+        anchor: Vec3::new(IO_X - 0.45, 1.30, -8.6),
         deco: PartDeco::IoTypeC,
         empty: false,
     });
 
-    // --- 10 GbE and 2.5 GbE RJ45 sockets on the I/O shield ----------------
+    // --- 10 GbE and 2.5 GbE RJ45 sockets stacked on the I/O shield --------
+    // Two full-size jacks share one column; their bodies stay clear of each
+    // other and open outward at x negative.
     for index in 0..NIC_PORTS {
         let present = counts.nic_used(index);
-        // 10 GbE on the top row, 2.5 GbE on the bottom row.
-        let (y_offset, h_scale) = if index == 0 { (1.08, 1.2) } else { (0.78, 1.0) };
+        let (y_center, anchor_y) = if index == 0 { (1.36, 1.86) } else { (0.54, 1.04) };
         parts.push(PartShape {
             id: PartId::Nic(index),
             role: ColorRole::Nic,
             boxes: vec![Box3::new(
-                Vec3::new(IO_X, y_offset, -7.7),
-                Vec3::new(0.9, 1.2 * h_scale, 1.4 * h_scale),
+                Vec3::new(IO_X, y_center, -7.54),
+                Vec3::new(0.95, 0.76, 1.55),
             )],
-            anchor: Vec3::new(IO_X - 0.55, y_offset + 0.8, -7.7),
+            anchor: Vec3::new(IO_X - 0.55, anchor_y, -7.54),
             deco: PartDeco::Socket,
             empty: !present,
         });
@@ -1141,12 +1145,12 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
     // They form a 2 × 3 matrix to the right of the RJ45 sockets.
     let usb_a_grid: [(f32, f32, u8); 6] = [
         // (z_center, y_center, index)
-        (-6.60, 1.32, 0),
-        (-6.05, 1.32, 1),
-        (-6.60, 0.90, 2),
-        (-6.05, 0.90, 3),
-        (-6.60, 0.48, 4),
-        (-6.05, 0.48, 5),
+        (-6.44, 1.32, 0),
+        (-5.64, 1.32, 1),
+        (-6.44, 0.90, 2),
+        (-5.64, 0.90, 3),
+        (-6.44, 0.48, 4),
+        (-5.64, 0.48, 5),
     ];
     for (z_center, y_center, index) in usb_a_grid {
         parts.push(PartShape {
@@ -1154,9 +1158,9 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
             role: ColorRole::Connector,
             boxes: vec![Box3::new(
                 Vec3::new(IO_X, y_center, z_center),
-                Vec3::new(0.55, 0.38, 0.85),
+                Vec3::new(0.55, 0.38, 0.86),
             )],
-            anchor: Vec3::new(IO_X - 0.5, y_center + 0.42, z_center),
+            anchor: Vec3::new(IO_X - 0.45, y_center + 0.40, z_center),
             deco: PartDeco::IoUsbA {
                 inner_color: 0x2a7bd4,
             },
@@ -1165,16 +1169,16 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
     }
 
     // --- WiFi 6E antenna holes, BIOS flashback and 5-colour audio ---------
-    // Two antenna gold-plated holes stacked near the right edge of the panel.
-    for (index, y_center, z_center) in [(0_u8, 1.08_f32, -5.2_f32), (1, 0.80, -5.2)] {
+    // Two SMA antenna connectors stacked near the right edge of the panel.
+    for (index, y_center, z_center) in [(0_u8, 1.16_f32, -4.68_f32), (1, 0.62, -4.68)] {
         parts.push(PartShape {
             id: PartId::IoAntenna(index),
             role: ColorRole::Connector,
             boxes: vec![Box3::new(
                 Vec3::new(IO_X, y_center, z_center),
-                Vec3::new(0.32, 0.55, 0.32),
+                Vec3::new(0.30, 0.42, 0.42),
             )],
-            anchor: Vec3::new(IO_X - 0.4, y_center + 0.6, z_center),
+            anchor: Vec3::new(IO_X - 0.4, y_center + 0.42, z_center),
             deco: PartDeco::IoAntenna,
             empty: false,
         });
@@ -1184,20 +1188,21 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         id: PartId::IoBiosFlashback,
         role: ColorRole::Button,
         boxes: vec![Box3::new(
-            Vec3::new(IO_X, 0.94, -4.4),
-            Vec3::new(0.46, 0.55, 0.46),
+            Vec3::new(IO_X, 0.96, -4.04),
+            Vec3::new(0.46, 0.46, 0.46),
         )],
-        anchor: Vec3::new(IO_X - 0.55, 1.6, -4.4),
+        anchor: Vec3::new(IO_X - 0.5, 1.58, -4.04),
         deco: PartDeco::IoBiosFlashback,
         empty: false,
     });
-    // 5-colour audio jacks stacked vertically at the far right edge.
+    // 5-colour audio jacks in one row at the far right, evenly spaced so
+    // each round barrel is separate and sits fully on the shield.
     let audio_colors: [(f32, u32); 5] = [
-        (-3.6, 0xff8c2a), // C/SUB — orange
-        (-3.0, 0x141416), // Rear — near-black
-        (-2.4, 0x2f6bd6), // Line In — blue
-        (-1.8, 0x3fa84a), // Line Out — green
-        (-1.2, 0xd84a7a), // MIC In — pink
+        (-3.344, 0xff8c2a), // C/SUB — orange
+        (-2.768, 0x141416), // Rear — near-black
+        (-2.192, 0x2f6bd6), // Line In — blue
+        (-1.616, 0x3fa84a), // Line Out — green
+        (-1.040, 0xd84a7a), // MIC In — pink
     ];
     for (index, (z_center, ring_color)) in audio_colors.into_iter().enumerate() {
         parts.push(PartShape {
@@ -1205,9 +1210,9 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
             role: ColorRole::Connector,
             boxes: vec![Box3::new(
                 Vec3::new(IO_X, 0.94, z_center),
-                Vec3::new(0.42, 0.82, 0.42),
+                Vec3::new(0.55, 0.62, 0.62),
             )],
-            anchor: Vec3::new(IO_X - 0.5, 1.6, z_center),
+            anchor: Vec3::new(IO_X - 0.5, 1.56, z_center),
             deco: PartDeco::IoAudio { ring_color },
             empty: false,
         });
@@ -1973,8 +1978,8 @@ pub fn annotated_parts_all(parts: &[PartShape]) -> Vec<PartId> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardCounts, ColorRole, DeviceForm, M2_BAYS, MAX_RAM_SLOTS, PartCategory, PartDeco, PartId,
-        annotated_parts, annotated_parts_for_view, layout, layout_for,
+        BoardCounts, Box3, ColorRole, DeviceForm, M2_BAYS, MAX_RAM_SLOTS, PartCategory, PartDeco,
+        PartId, REAR_IO_PANEL_X, annotated_parts, annotated_parts_for_view, layout, layout_for,
     };
 
     #[test]
@@ -2301,5 +2306,63 @@ mod tests {
         let surface_pro = shell(DeviceForm::Tablet);
         assert!((surface_pro.size.x - 28.7).abs() < 0.01);
         assert!((surface_pro.size.y - 20.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn rear_io_ports_open_outward_and_never_overlap_on_the_panel() {
+        let parts = layout(&BoardCounts::default());
+        let shield = parts
+            .iter()
+            .find(|part| part.id == PartId::Io)
+            .and_then(|part| part.boxes.first())
+            .copied()
+            .expect("rear I/O shield");
+        assert!((shield.min().x - REAR_IO_PANEL_X).abs() < 1e-4);
+        let ports: Vec<(&PartId, Box3)> = parts
+            .iter()
+            .filter(|part| {
+                matches!(
+                    part.id,
+                    PartId::Nic(_)
+                        | PartId::IoDp(_)
+                        | PartId::IoHdmi
+                        | PartId::IoTypeC(_)
+                        | PartId::IoUsbA(_)
+                        | PartId::IoAudio(_)
+                        | PartId::IoAntenna(_)
+                        | PartId::IoBiosFlashback
+                )
+            })
+            .map(|part| (&part.id, part.boxes[0]))
+            .collect();
+        assert!(ports.len() >= 20, "all rear connectors: {}", ports.len());
+        let (smin, smax) = (shield.min(), shield.max());
+        for &(id, volume) in &ports {
+            let (min, max) = (volume.min(), volume.max());
+            assert!(
+                min.x < REAR_IO_PANEL_X,
+                "{id:?} must emerge outward from the shield face: min x {} vs panel {REAR_IO_PANEL_X}",
+                min.x
+            );
+            assert!(
+                min.y >= smin.y - 1e-4
+                    && max.y <= smax.y + 1e-4
+                    && min.z >= smin.z - 1e-4
+                    && max.z <= smax.z + 1e-4,
+                "{id:?} must sit inside the shield footprint: {volume:?}"
+            );
+        }
+        for (index, &(first_id, first)) in ports.iter().enumerate() {
+            for &(second_id, second) in &ports[index + 1..] {
+                let (a, b) = (first.min(), first.max());
+                let (c, d) = (second.min(), second.max());
+                let overlap_z = a.z < d.z - 1e-4 && c.z < b.z - 1e-4;
+                let overlap_y = a.y < d.y - 1e-4 && c.y < b.y - 1e-4;
+                assert!(
+                    !(overlap_z && overlap_y),
+                    "{first_id:?} overlaps {second_id:?} on the rear panel"
+                );
+            }
+        }
     }
 }

@@ -4,6 +4,7 @@ mod apps;
 mod cleanup;
 mod devices;
 mod diag;
+mod rear_io;
 mod scene;
 mod selfcheck;
 
