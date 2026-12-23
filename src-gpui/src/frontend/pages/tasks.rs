@@ -3547,7 +3547,7 @@ impl Desktop {
             .relative()
             .flex_1()
             .min_w_0()
-            .h(px(58.))
+            .h(px(100.))
             .cursor_pointer()
             .child(
                 canvas(
