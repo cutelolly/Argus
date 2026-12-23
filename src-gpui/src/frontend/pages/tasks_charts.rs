@@ -181,7 +181,6 @@ impl Render for DragGhost {
 
 pub(super) fn chart_manager(
     desktop: &Desktop,
-    range_modes: AnyElement,
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     use argus_view_logic::task_charts::TaskMetric;
@@ -301,7 +300,6 @@ pub(super) fn chart_manager(
                         .text_color(p.muted)
                         .child(label("tasksTimeline.chartsTitle")),
                 )
-                .child(range_modes)
                 .child(height_control)
                 .child(
                     desktop

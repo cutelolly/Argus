@@ -255,6 +255,14 @@ pub(in crate::frontend) struct TasksState {
     pub(in crate::frontend) overall_picker_centre: Option<i64>,
     pub(in crate::frontend) overall_picker_month: Option<(i32, u8)>,
     pub(in crate::frontend) follow_notice: bool,
+    /// How the out-of-range hatch regions are drawn: inside the track (the
+    /// original inset style) or as constant-width strips on the outside.
+    /// Toggled from the timeline button row.
+    pub(in crate::frontend) hatch_outside: bool,
+    /// Centre-time picker opened from the timeline button row (mode 1 /
+    /// inset hatch style): lets the user pin a centre timestamp before
+    /// dragging the range handles.
+    pub(in crate::frontend) centre_picker: bool,
     pub(in crate::frontend) overall_row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::frontend) file_strip_scroll: FileStripScroll,
 }
@@ -2981,6 +2989,7 @@ impl Desktop {
                             this.zoom_timeline(0.5, &overview, cx);
                         }),
                     ))
+                    .child(self.range_mode_controls(cx))
                     .child(self.timeline_button(
                         "timeline-latest",
                         label("history.now"),
@@ -2992,6 +3001,34 @@ impl Desktop {
                             }
                         }),
                     ))
+                    .child(self.timeline_icon_button(
+                        "timeline-hatch-toggle",
+                        if self.tasks.hatch_outside { "InboxIcon" } else { "FrameIcon" },
+                        Some(if self.tasks.hatch_outside {
+                            label("tasksTimeline.hatchInside")
+                        } else {
+                            label("tasksTimeline.hatchOutside")
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.tasks.hatch_outside = !this.tasks.hatch_outside;
+                            // Centre-time picker only makes sense in the inset style.
+                            if this.tasks.hatch_outside {
+                                this.tasks.centre_picker = false;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!self.tasks.hatch_outside, |row| {
+                        row.child(self.timeline_icon_button(
+                            "timeline-centre-pick",
+                            "CrosshairIcon",
+                            Some(label("tasksTimeline.centrePick")),
+                            cx.listener(|this, _, _, cx| {
+                                this.tasks.centre_picker = !this.tasks.centre_picker;
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(self.timeline_button(
                         "timeline-fit",
                         label("tasksTimeline.zoomFit"),
@@ -3440,13 +3477,12 @@ impl Desktop {
                 tasks_charts::SeriesScope::Task(task.id)
             }),
         };
-        let range_modes = self.range_mode_controls(cx);
         let mut grid = div()
             .border_t_1()
             .border_color(self.nav.palette.stroke)
             .flex()
             .flex_col()
-            .child(tasks_charts::chart_manager(self, range_modes, cx));
+            .child(tasks_charts::chart_manager(self, cx));
         let visible = prefs.visible();
         if visible.is_empty() {
             grid = grid.child(
@@ -3634,6 +3670,7 @@ impl Desktop {
                 .border_color(p.stroke_strong.opacity(0.7)),
         );
         let (hatch_left, hatch_right, hatch_right_edge) = self.range_hatches(overview);
+        let outside = self.tasks.hatch_outside;
         for (id, range) in [
             ("task-range-hatch-left", hatch_left),
             ("task-range-hatch-right", hatch_right),
@@ -3643,7 +3680,11 @@ impl Desktop {
             };
             let left = full.fraction_at(from);
             let width = (full.fraction_at(to) - left).max(0.004);
-            let (day_line, hm_line) = hatch_span_lines(to.saturating_sub(from));
+            // Outside style: two constant-width lines. Inside style: single
+            // span text, no fixed width (the original inset look).
+            let span_ms = to.saturating_sub(from);
+            let (day_line, hm_line) = hatch_span_lines(span_ms);
+            let single_line = format_hatch_span(span_ms);
             let hatch_color = p.muted;
             let anchors = self.nav.anchors.clone();
             track = track.child(
@@ -3666,7 +3707,7 @@ impl Desktop {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(
+                    .child(if outside {
                         div()
                             .absolute()
                             .inset_0()
@@ -3699,8 +3740,24 @@ impl Desktop {
                                     .text_center()
                                     .h(px(10.))
                                     .child(hm_line),
-                            ),
-                    )
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(2.))
+                            .text_size(theme::font(8.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .font_features(theme::tabular())
+                            .text_color(p.danger)
+                            .whitespace_nowrap()
+                            .child(single_line)
+                            .into_any_element()
+                    })
                     .child(anchor_probe(id, anchors)),
             );
         }
@@ -3715,7 +3772,7 @@ impl Desktop {
                     .top(px(34.))
                     .bottom(px(2.))
                     .right(px(1.))
-                    .w(px(84.))
+                    .w(if outside { px(84.) } else { px(52.) })
                     .overflow_hidden()
                     .rounded(px(4.))
                     .child(
@@ -3728,7 +3785,7 @@ impl Desktop {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(
+                    .child(if outside {
                         div()
                             .absolute()
                             .inset_0()
@@ -3761,8 +3818,24 @@ impl Desktop {
                                     .text_center()
                                     .h(px(10.))
                                     .child(hm_line),
-                            ),
-                    )
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(2.))
+                            .text_size(theme::font(8.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .font_features(theme::tabular())
+                            .text_color(p.danger)
+                            .whitespace_nowrap()
+                            .child(format_hatch_span(ms))
+                            .into_any_element()
+                    })
                     .child(anchor_probe("task-range-hatch-right", anchors)),
             );
         }
