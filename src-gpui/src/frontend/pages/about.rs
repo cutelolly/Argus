@@ -280,7 +280,9 @@ impl Desktop {
             } else {
                 "settings.about.standard"
             })))
-            .child(line(format!("© 2026 {}", env!("CARGO_PKG_AUTHORS"))));
+            .child(line(format!("© 2026 {}", env!("CARGO_PKG_AUTHORS"))))
+            // 测试构建标注：本构建由 Trae AI 辅助生成。
+            .child(line(format!("由 Trae AI 辅助生成")));
         let hero = if narrow {
             hero.child(details).child(mark)
         } else {
