@@ -4170,18 +4170,15 @@ impl Desktop {
             );
         let overview_for_row = overview.clone();
         let days = self.recorded_days();
-        // Two-line overall range: date line on top, time line below, matching
-        // the range handle chips on the right.
-        let overall_lines: Option<(String, String)> =
+        // Four-part overall range: start/end each stack date on top of time,
+        // centered within its column so the date and time share a center line.
+        let overall_parts: Option<(String, String, String, String)> =
             self.overall_window(&overview_for_row).map_or_else(
                 || None,
                 |window| {
                     let (start_date, start_time) = chip_lines(window.start_ms);
                     let (end_date, end_time) = chip_lines(window.end_ms);
-                    Some((
-                        format!("{start_date} → {end_date}"),
-                        format!("{start_time} → {end_time}"),
-                    ))
+                    Some((start_date, start_time, end_date, end_time))
                 },
             );
         let bounds_cell = self.tasks.overall_row_bounds.clone();
@@ -4271,25 +4268,59 @@ impl Desktop {
                     .right(px(6.))
                     .top(px(35.))
                     .flex()
-                    .flex_col()
-                    .gap(px(0.))
+                    .flex_row()
+                    .items_start()
+                    .gap(px(4.))
                     .text_size(theme::font(8.5))
                     .line_height(px(10.))
                     .font_features(theme::tabular())
                     .whitespace_nowrap()
-                    .child(if let Some((date_line, time_line)) = overall_lines {
+                    .child(if let Some((start_date, start_time, end_date, end_time)) = overall_parts {
                         div()
-                            .flex_col()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(theme::font(8.))
-                                    .text_color(p.faint)
-                                    .child(date_line),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(8.))
+                                            .text_color(p.faint)
+                                            .child(start_date),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.ink.opacity(0.9))
+                                            .child(start_time),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_color(p.ink.opacity(0.9))
-                                    .child(time_line),
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .text_color(p.faint)
+                                    .child("→"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(theme::font(8.))
+                                            .text_color(p.faint)
+                                            .child(end_date),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.ink.opacity(0.9))
+                                            .child(end_time),
+                                    ),
                             )
                             .into_any_element()
                     } else {
