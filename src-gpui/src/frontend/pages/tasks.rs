@@ -24,8 +24,9 @@ enum TaskRangeMode {
     Manual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RangeEnd {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::frontend) enum RangeEnd {
+    #[default]
     Start,
     End,
 }
@@ -231,6 +232,23 @@ pub(in crate::frontend) struct TasksState {
     /// Saved directory width chosen by dragging the splitter, if any.
     track_directory_width: Option<f32>,
     range_picker_invalid: bool,
+    /// Overall progress-bar range as offsets behind the live anchor; `None`
+    /// follows the default last 24 hours (or all data when shorter).
+    pub(in crate::frontend) overall_offsets: Option<(i64, i64)>,
+    /// Visible window chosen through the overall range picker, kept relative
+    /// to the live anchor so its displayed times keep advancing.
+    pub(in crate::frontend) selected_offsets: Option<(i64, i64)>,
+    /// Set when the right handle is dragged away from the rightmost edge;
+    /// cleared by returning to the edge, "now", the picker near latest, or
+    /// the follow-latest reset.
+    pub(in crate::frontend) follow_detached: bool,
+    pub(in crate::frontend) overall_picker: bool,
+    pub(in crate::frontend) overall_picker_target: RangeEnd,
+    pub(in crate::frontend) overall_picker_start: Option<u32>,
+    pub(in crate::frontend) overall_picker_end: Option<u32>,
+    pub(in crate::frontend) overall_picker_invalid: bool,
+    pub(in crate::frontend) follow_notice: bool,
+    pub(in crate::frontend) overall_row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::frontend) file_strip_scroll: FileStripScroll,
 }
 
@@ -316,6 +334,59 @@ fn chip_lines(at: i64) -> (String, String) {
             value.second()
         ),
     )
+}
+
+fn format_hatch_span(ms: i64) -> String {
+    let seconds = (ms.max(0) / 1000) as u64;
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        tr!("format.uptime.days", days = days, hours = hours)
+    } else if hours > 0 {
+        tr!("format.uptime.hours", hours = hours, minutes = minutes)
+    } else {
+        tr!("format.uptime.minutes", minutes = minutes, seconds = seconds % 60)
+    }
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+fn overall_slot_count(days: u32) -> u32 {
+    days.saturating_mul(24).max(24)
+}
+
+fn overall_slot_bounds(anchor: i64, slots: u32, slot: u32) -> (i64, i64) {
+    let slot = slot.min(slots.saturating_sub(1));
+    let end_age = i64::from(slots.saturating_sub(1).saturating_sub(slot)) * HOUR_MS;
+    let start_age = end_age + HOUR_MS;
+    (anchor.saturating_sub(start_age), anchor.saturating_sub(end_age))
+}
+
+fn overall_slot_start_age(slots: u32, slot: u32) -> i64 {
+    let slot = slot.min(slots.saturating_sub(1));
+    i64::from(slots.saturating_sub(slot)) * HOUR_MS
+}
+
+fn overall_slot_end_age(slots: u32, slot: u32) -> i64 {
+    let slot = slot.min(slots.saturating_sub(1));
+    i64::from(slots.saturating_sub(1).saturating_sub(slot)) * HOUR_MS
+}
+
+fn slot_for_offset(slots: u32, offset_ms: i64, is_start: bool) -> u32 {
+    let hours = ((offset_ms.max(0) + HOUR_MS - 1) / HOUR_MS) as u32;
+    if is_start {
+        slots.saturating_sub(hours.min(slots.saturating_sub(1)))
+    } else {
+        slots
+            .saturating_sub(1)
+            .saturating_sub(hours.min(slots.saturating_sub(1)))
+    }
+}
+
+fn short_local(at: i64) -> String {
+    let (date, time) = chip_lines(at);
+    format!("{date} {time}")
 }
 
 fn local_parts(at: i64) -> Option<(i32, u8, u8, u8, u8, u8)> {
@@ -1269,12 +1340,29 @@ impl Desktop {
     }
 
     fn fit_task_window(&mut self, overview: &TaskOverview) {
-        Self::fit_all_tasks(&mut self.tasks, overview);
+        if let Some(window) = self.overall_window(overview) {
+            self.tasks.timeline_start = Some(window.start_ms);
+            self.tasks.timeline_end = Some(window.end_ms);
+            self.tasks.follow_now = false;
+            self.tasks.range_mode = TaskRangeMode::Auto;
+            self.tasks.selected_offsets = None;
+            self.tasks.follow_detached = false;
+        }
     }
 
     /// The whole monitored extent, with a little room at both ends so
     /// zero-length observations and the current-time marker remain visible.
     pub(in crate::frontend) fn full_task_window(overview: &TaskOverview) -> Option<TimeWindow> {
+        let (start, end) = Self::recorded_extent(overview)?;
+        let padding = ((end.saturating_sub(start)) / 40).clamp(2_000, 60_000);
+        Some(TimeWindow::new(
+            start.saturating_sub(padding),
+            end.saturating_add(padding),
+        ))
+    }
+
+    /// Earliest and latest observed timestamps without padding.
+    pub(in crate::frontend) fn recorded_extent(overview: &TaskOverview) -> Option<(i64, i64)> {
         let mut start = overview.monitor_range.map(|(start, _)| start);
         let mut end = overview.monitor_range.map(|(_, end)| end);
         for task in &overview.tasks {
@@ -1284,23 +1372,142 @@ impl Desktop {
             start = Some(start.map_or(task.started_at, |current| current.min(task.started_at)));
             end = Some(end.map_or(task_end, |current| current.max(task_end)));
         }
-        let (Some(start), Some(end)) = (start, end) else {
-            return None;
-        };
-        let padding = ((end.saturating_sub(start)) / 40).clamp(2_000, 60_000);
-        Some(TimeWindow::new(
-            start.saturating_sub(padding),
-            end.saturating_add(padding),
-        ))
+        start.zip(end)
     }
 
-    fn fit_all_tasks(state: &mut TasksState, overview: &TaskOverview) {
-        if let Some(window) = Self::full_task_window(overview) {
-            state.timeline_start = Some(window.start_ms);
-            state.timeline_end = Some(window.end_ms);
-            state.follow_now = false;
-            state.range_mode = TaskRangeMode::Auto;
+    pub(in crate::frontend) fn latest_activity(overview: &TaskOverview) -> i64 {
+        Self::recorded_extent(overview)
+            .map(|(_, end)| end)
+            .unwrap_or_else(argus_app::tasks_timeline::now_ms)
+    }
+
+    pub(in crate::frontend) fn live_anchor(overview: &TaskOverview) -> i64 {
+        Self::latest_activity(overview).saturating_add(5_000)
+    }
+
+    pub(in crate::frontend) fn recorded_days(&self) -> u32 {
+        self.host
+            .settings()
+            .get()
+            .history_keep_days
+            .filter(|days| *days > 0)
+            .unwrap_or(30)
+            .clamp(1, 365)
+    }
+
+    pub(in crate::frontend) fn overall_slot_count_for(days: u32) -> u32 {
+        overall_slot_count(days)
+    }
+
+    pub(in crate::frontend) fn overall_slot_bounds_for(
+        anchor: i64,
+        slots: u32,
+        slot: u32,
+    ) -> (i64, i64) {
+        overall_slot_bounds(anchor, slots, slot)
+    }
+
+    pub(in crate::frontend) fn hatch_text(ms: i64) -> String {
+        format_hatch_span(ms)
+    }
+
+    pub(in crate::frontend) fn overall_picker_target_key(&self) -> &'static str {
+        match self.tasks.overall_picker_target {
+            RangeEnd::Start => "start",
+            RangeEnd::End => "end",
         }
+    }
+
+    /// The overall progress-bar range: the last 24 hours by default (or all
+    /// recorded data when shorter), clamped to the recorded extent.
+    pub(in crate::frontend) fn overall_window(
+        &self,
+        overview: &TaskOverview,
+    ) -> Option<TimeWindow> {
+        let full = Self::full_task_window(overview)?;
+        let anchor = Self::live_anchor(overview);
+        if let Some((start_age, end_age)) = self.tasks.overall_offsets {
+            let start = anchor.saturating_sub(start_age);
+            let end = anchor.saturating_sub(end_age);
+            // A chosen overall range may extend past the recorded data (that
+            // is what the hatched left/right regions mark), but stays within
+            // the configured recording days.
+            let horizon = i64::from(self.recorded_days()) * 24 * HOUR_MS;
+            let bounds = TimeWindow::new(anchor.saturating_sub(horizon), anchor);
+            return Some(TimeWindow::new(start, end).clamped_within(&bounds));
+        }
+        const DAY_MS: i64 = 24 * HOUR_MS;
+        if full.span_ms() <= DAY_MS {
+            return Some(full);
+        }
+        Some(TimeWindow::new(anchor.saturating_sub(DAY_MS), anchor).clamped_within(&full))
+    }
+
+    fn sync_relative_windows(&mut self, overview: &TaskOverview) {
+        let Some((start_age, end_age)) = self.tasks.selected_offsets else {
+            return;
+        };
+        let Some(overall) = self.overall_window(overview) else {
+            return;
+        };
+        let anchor = Self::live_anchor(overview);
+        let window =
+            TimeWindow::new(anchor.saturating_sub(start_age), anchor.saturating_sub(end_age))
+                .clamped_within(&overall);
+        self.tasks.timeline_start = Some(window.start_ms);
+        self.tasks.timeline_end = Some(window.end_ms);
+    }
+
+    pub(in crate::frontend) fn follow_available(&self, overview: &TaskOverview) -> bool {
+        if self.tasks.follow_detached {
+            return false;
+        }
+        let Some(overall) = self.overall_window(overview) else {
+            return false;
+        };
+        let selected = self
+            .timeline_window(overview)
+            .unwrap_or(overall)
+            .clamped_within(&overall);
+        let horizon = Self::latest_activity(overview).saturating_sub(3_600_000);
+        overall.end_ms >= horizon && selected.end_ms >= horizon
+    }
+
+    /// Left and right hatched regions on the overall track: time outside the
+    /// recent live window (more than an hour before the oldest record or more
+    /// than an hour behind the latest time).
+    pub(in crate::frontend) fn range_hatches(
+        &self,
+        overview: &TaskOverview,
+    ) -> (Option<(i64, i64)>, Option<(i64, i64)>) {
+        let Some(overall) = self.overall_window(overview) else {
+            return (None, None);
+        };
+        let selected = self
+            .timeline_window(overview)
+            .unwrap_or(overall)
+            .clamped_within(&overall);
+        let latest = Self::latest_activity(overview);
+        let earliest = Self::recorded_extent(overview)
+            .map(|(start, _)| start)
+            .unwrap_or(latest);
+        let left = (selected.start_ms < earliest.saturating_sub(3_600_000))
+            .then(|| {
+                (
+                    selected.start_ms.max(overall.start_ms),
+                    earliest.min(overall.end_ms),
+                )
+            })
+            .filter(|(start, end)| end > start);
+        let right = (selected.end_ms < latest.saturating_sub(3_600_000))
+            .then(|| {
+                (
+                    selected.end_ms.max(overall.start_ms),
+                    latest.saturating_sub(3_600_000).min(overall.end_ms),
+                )
+            })
+            .filter(|(start, end)| end > start);
+        (left, right)
     }
 
     fn zoom_timeline(&mut self, factor: f64, overview: &TaskOverview, cx: &mut Context<Self>) {
@@ -1314,11 +1521,12 @@ impl Desktop {
         };
         let zoomed = window.zoomed(factor, focus);
         let zoomed =
-            Self::full_task_window(overview).map_or(zoomed, |full| zoomed.clamped_within(&full));
+            self.overall_window(overview).map_or(zoomed, |bounds| zoomed.clamped_within(&bounds));
         self.tasks.timeline_start = Some(zoomed.start_ms);
         self.tasks.timeline_end = Some(zoomed.end_ms);
         self.tasks.follow_now = false;
         self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.selected_offsets = None;
         cx.notify();
     }
 
@@ -1329,35 +1537,37 @@ impl Desktop {
         let delta = direction.saturating_mul(window.span_ms() / 4);
         let panned = window.panned(delta);
         let panned =
-            Self::full_task_window(overview).map_or(panned, |full| panned.clamped_within(&full));
+            self.overall_window(overview).map_or(panned, |bounds| panned.clamped_within(&bounds));
         self.tasks.timeline_start = Some(panned.start_ms);
         self.tasks.timeline_end = Some(panned.end_ms);
         self.tasks.follow_now = false;
         self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.selected_offsets = None;
         cx.notify();
     }
 
     fn follow_latest(&mut self, overview: &TaskOverview, cx: &mut Context<Self>) {
+        let Some(overall) = self.overall_window(overview) else {
+            return;
+        };
         let span = self
             .timeline_window(overview)
-            .map_or(60_000, |window| window.span_ms());
-        let latest = overview
-            .tasks
-            .iter()
-            .map(|task| {
-                task.ended_at
-                    .unwrap_or_else(|| task.started_at.saturating_add(task.duration_ms))
-            })
-            .max()
-            .unwrap_or_else(argus_app::tasks_timeline::now_ms);
-        let end = latest.saturating_add(5_000);
-        let window = TimeWindow::new(end.saturating_sub(span), end);
-        let window =
-            Self::full_task_window(overview).map_or(window, |full| window.clamped_within(&full));
+            .map_or(60_000, |window| window.span_ms())
+            .min(overall.span_ms().max(TimeWindow::MIN_SPAN_MS));
+        let anchor = Self::live_anchor(overview);
+        // Keep the overall track ending at live time while preserving its span.
+        let overall_span = overall.span_ms().max(span);
+        self.tasks.overall_offsets = Some((overall_span, 0));
+        let bounds = self.overall_window(overview).unwrap_or(overall);
+        let window = TimeWindow::new(anchor.saturating_sub(span), anchor).clamped_within(&bounds);
         self.tasks.timeline_start = Some(window.start_ms);
         self.tasks.timeline_end = Some(window.end_ms);
         self.tasks.follow_now = true;
         self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.selected_offsets = None;
+        self.tasks.follow_detached = false;
+        self.tasks.range_follow_latest = Some(true);
+        self.prefs.set("taskRangeFollowLatest", true);
         cx.notify();
     }
 
@@ -1368,19 +1578,12 @@ impl Desktop {
         let Some(window) = self.timeline_window(overview) else {
             return;
         };
-        let latest = overview
-            .tasks
-            .iter()
-            .filter(|task| task.status == TaskStatus::Active)
-            .map(|task| task.started_at.saturating_add(task.duration_ms))
-            .max();
-        let Some(latest) = latest else {
-            return;
-        };
-        let end = latest.saturating_add(5_000);
-        let start = end.saturating_sub(window.span_ms());
-        let next = TimeWindow::new(start, end);
-        let next = Self::full_task_window(overview).map_or(next, |full| next.clamped_within(&full));
+        let anchor = Self::live_anchor(overview);
+        let span = window.span_ms();
+        let next = TimeWindow::new(anchor.saturating_sub(span), anchor);
+        let next = self
+            .overall_window(overview)
+            .map_or(next, |bounds| next.clamped_within(&bounds));
         self.tasks.timeline_start = Some(next.start_ms);
         self.tasks.timeline_end = Some(next.end_ms);
     }
@@ -1533,8 +1736,11 @@ impl Desktop {
         self.tasks.timeline_end = Some(end_ms);
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.follow_now = false;
+        self.tasks.selected_offsets = None;
         self.tasks.range_picker = None;
         self.tasks.range_picker_invalid = false;
+        self.tasks.overall_picker = false;
+        self.tasks.follow_notice = false;
         self.clear_timeline_cursor(cx);
         cx.notify();
     }
@@ -1601,13 +1807,18 @@ impl Desktop {
             }
         };
         let before_end = self.tasks.timeline_end;
+        let before_detached = self.tasks.follow_detached;
         if self.tasks.timeline_start != Some(start) || self.tasks.timeline_end != Some(end) {
             self.tasks.timeline_start = Some(start);
             self.tasks.timeline_end = Some(end);
             self.tasks.range_mode = TaskRangeMode::Manual;
             self.tasks.follow_now = false;
+            self.tasks.selected_offsets = None;
+            // Leaving the rightmost edge disables the follow toggle, even by
+            // a fraction; returning to the edge makes it available again.
+            self.tasks.follow_detached = end < full.end_ms.saturating_sub(1);
             // Dragging the right end leftward away from the latest edge while
-            // following clears the selected follow-latest toggle.
+            // following clears the selected follow-latest toggle and saves it.
             if drag.was_following
                 && before_end.is_some_and(|before| end < before)
                 && self.tasks.range_follow_latest != Some(false)
@@ -1616,6 +1827,14 @@ impl Desktop {
                 self.prefs.set("taskRangeFollowLatest", false);
             }
             cx.notify();
+        } else {
+            let detached = end < full.end_ms.saturating_sub(1);
+            if self.tasks.follow_detached != detached {
+                self.tasks.follow_detached = detached;
+                cx.notify();
+            } else if before_detached != detached {
+                cx.notify();
+            }
         }
     }
 
@@ -1965,12 +2184,14 @@ impl Desktop {
             self.fit_task_window(overview);
         }
         if self.tasks.range_mode == TaskRangeMode::Auto
-            && let Some(full) = Self::full_task_window(overview)
+            && let Some(overall) = self.overall_window(overview)
         {
-            self.tasks.timeline_start = Some(full.start_ms);
-            self.tasks.timeline_end = Some(full.end_ms);
+            self.tasks.timeline_start = Some(overall.start_ms);
+            self.tasks.timeline_end = Some(overall.end_ms);
             self.tasks.follow_now = false;
+            self.tasks.selected_offsets = None;
         }
+        self.sync_relative_windows(overview);
         self.advance_follow_now(overview);
         let Some(window_time) = self.timeline_window(overview) else {
             return div().into_any_element();
@@ -2060,7 +2281,7 @@ impl Desktop {
         let timeline_plot_width =
             (viewport_width - 24. - scrollbar::SIZE - directory_width - tasks_charts::AXIS_WIDTH)
                 .max(240.);
-        let full_window = Self::full_task_window(overview).unwrap_or(window);
+        let full_window = self.overall_window(overview).unwrap_or(window);
         let estimated_plot_width =
             (viewport_width - 100. - directory_width - tasks_charts::AXIS_WIDTH).max(240.);
         let ticks = window.ticks();
@@ -2475,6 +2696,7 @@ impl Desktop {
         let surface_bounds_reader = surface_bounds.clone();
         let range_row_bounds = self.tasks.range_row_bounds.clone();
         let range_row_bounds_reader = range_row_bounds.clone();
+        let overall_row_bounds_reader = self.tasks.overall_row_bounds.clone();
         let lanes_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
         let lanes_bounds_reader = lanes_bounds.clone();
         let ruler_bounds_for_move = ruler_bounds_reader.clone();
@@ -2848,6 +3070,7 @@ impl Desktop {
                 range_bounds,
                 cx,
             ))
+            .child(self.overall_range_row(overview, directory_width, cx))
             .child(
                 div()
                     .relative()
@@ -3097,6 +3320,21 @@ impl Desktop {
                         self.range_picker_popup(surface, row, directory_width, native_window, cx)
                     }),
             )
+            .children(
+                surface_bounds_reader
+                    .get()
+                    .zip(overall_row_bounds_reader.get())
+                    .and_then(|(surface, row)| {
+                        self.overall_picker_popup(
+                            surface,
+                            row,
+                            directory_width,
+                            native_window,
+                            cx,
+                        )
+                    }),
+            )
+            .children(self.follow_notice_popup(native_window, cx))
             .into_any_element()
     }
 
@@ -3185,7 +3423,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.nav.palette;
-        let Some(full) = Self::full_task_window(overview) else {
+        let Some(full) = self.overall_window(overview) else {
             return div().into_any_element();
         };
         let viewport_width = f32::from(window.viewport_size().width);
@@ -3325,6 +3563,57 @@ impl Desktop {
                 .border_1()
                 .border_color(p.stroke_strong.opacity(0.7)),
         );
+        let (hatch_left, hatch_right) = self.range_hatches(overview);
+        for (id, range) in [
+            ("task-range-hatch-left", hatch_left),
+            ("task-range-hatch-right", hatch_right),
+        ] {
+            let Some((from, to)) = range.filter(|(from, to)| to > from) else {
+                continue;
+            };
+            let left = full.fraction_at(from);
+            let width = (full.fraction_at(to) - left).max(0.004);
+            let label_text = format_hatch_span(to.saturating_sub(from));
+            let hatch_color = p.muted;
+            let anchors = self.nav.anchors.clone();
+            track = track.child(
+                div()
+                    .id(id)
+                    .absolute()
+                    .top(px(34.))
+                    .bottom(px(2.))
+                    .left(relative(left))
+                    .w(relative(width))
+                    .overflow_hidden()
+                    .rounded(px(4.))
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                paint_diagonal_hatch(window, bounds, hatch_color);
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px(px(2.))
+                            .text_size(theme::font(8.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .font_features(theme::tabular())
+                            .text_color(p.danger)
+                            .whitespace_nowrap()
+                            .child(label_text),
+                    )
+                    .child(anchor_probe(id, anchors)),
+            );
+        }
         let selection = div()
             .absolute()
             .top(px(34.))
@@ -3497,8 +3786,11 @@ impl Desktop {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_range_picker(RangeEnd::End, window, cx);
             }));
-        let follow_enabled = self.tasks.range_follow_latest.unwrap_or(true);
-        let follow_tip = label(if follow_enabled {
+        let follow_selected = self.tasks.range_follow_latest.unwrap_or(true);
+        let follow_available = self.follow_available(overview);
+        let follow_tip = label(if !follow_available {
+            "tasksTimeline.followDisabledTip"
+        } else if follow_selected {
             "tasksTimeline.followLatestOn"
         } else {
             "tasksTimeline.followLatestOff"
@@ -3512,22 +3804,28 @@ impl Desktop {
             .size(px(18.))
             .rounded(px(4.))
             .border_1()
-            .border_color(if follow_enabled {
+            .border_color(if !follow_available {
+                p.stroke
+            } else if follow_selected {
                 FOLLOW_SELECTED_BORDER
             } else {
-                p.stroke
+                p.stroke_strong
             })
-            .bg(if follow_enabled {
+            .bg(if !follow_available {
+                p.control_face.opacity(0.55)
+            } else if follow_selected {
                 FOLLOW_SELECTED_BG
             } else {
-                p.control_face.opacity(0.85)
+                p.control_face
             })
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .hover(move |style| {
-                style.bg(if follow_enabled {
+                style.bg(if !follow_available {
+                    p.control_face.opacity(0.55)
+                } else if follow_selected {
                     FOLLOW_SELECTED_BG_HOVER
                 } else {
                     p.control_hover
@@ -3541,10 +3839,12 @@ impl Desktop {
             .child(
                 icon(
                     "FollowLatestIcon",
-                    if follow_enabled {
+                    if !follow_available {
+                        p.faint.opacity(0.55)
+                    } else if follow_selected {
                         FOLLOW_SELECTED_GLYPH
                     } else {
-                        p.faint
+                        p.muted
                     },
                 )
                 .size(px(11.)),
@@ -3560,10 +3860,23 @@ impl Desktop {
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
+                let overview = this.held.task_overview.get().cloned().unwrap_or_default();
+                if !this.follow_available(&overview) {
+                    this.tasks.follow_notice = true;
+                    this.tasks.range_picker = None;
+                    this.tasks.overall_picker = false;
+                    cx.notify();
+                    return;
+                }
                 let enabled = !this.tasks.range_follow_latest.unwrap_or(true);
                 this.tasks.range_follow_latest = Some(enabled);
                 this.prefs.set("taskRangeFollowLatest", enabled);
-                cx.notify();
+                if enabled {
+                    this.follow_latest(&overview, cx);
+                } else {
+                    this.tasks.follow_now = false;
+                    cx.notify();
+                }
             }));
         track = track.child(start_chip).child(end_chip).child(follow_toggle);
         let bounds_down = bounds.clone();
@@ -3730,7 +4043,7 @@ impl Desktop {
         let p = self.nav.palette;
         let end = self.tasks.range_picker?;
         let overview = self.held.task_overview.get().cloned().unwrap_or_default();
-        let full = Self::full_task_window(&overview)?;
+        let full = self.overall_window(&overview)?;
         let current = self
             .timeline_window(&overview)
             .unwrap_or(full)
@@ -4054,7 +4367,7 @@ impl Desktop {
 
     fn open_range_picker(&mut self, end: RangeEnd, window: &mut Window, cx: &mut Context<Self>) {
         let overview = self.held.task_overview.get().cloned().unwrap_or_default();
-        let Some(full) = Self::full_task_window(&overview) else {
+        let Some(full) = self.overall_window(&overview) else {
             return;
         };
         let current = self
@@ -4070,6 +4383,8 @@ impl Desktop {
         self.tasks.range_picker_month = local_parts(value).map(|(year, month, ..)| (year, month));
         self.tasks.range_picker_invalid = false;
         self.tasks.range_drag = None;
+        self.tasks.overall_picker = false;
+        self.tasks.follow_notice = false;
         if let Some(input) = self.overlay.inputs.get(key).cloned() {
             input.update(cx, |state, cx| state.set_value(text, window, cx));
         } else {
@@ -4105,7 +4420,7 @@ impl Desktop {
             return;
         };
         let overview = self.held.task_overview.get().cloned().unwrap_or_default();
-        let Some(full) = Self::full_task_window(&overview) else {
+        let Some(full) = self.overall_window(&overview) else {
             return;
         };
         let current = self
@@ -4127,9 +4442,728 @@ impl Desktop {
         self.tasks.timeline_end = Some(end_ms);
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.follow_now = false;
+        self.tasks.selected_offsets = None;
+        let horizon = Self::latest_activity(&overview).saturating_sub(3_600_000);
+        let near_latest = end_ms >= horizon && full.end_ms >= horizon;
+        self.tasks.follow_detached = !near_latest;
+        if !near_latest && self.tasks.range_follow_latest != Some(false) {
+            self.tasks.range_follow_latest = Some(false);
+            self.prefs.set("taskRangeFollowLatest", false);
+        }
         self.tasks.range_picker = None;
         self.tasks.range_picker_invalid = false;
         cx.notify();
+    }
+
+    fn open_overall_picker(&mut self, cx: &mut Context<Self>) {
+        let overview = self.held.task_overview.get().cloned().unwrap_or_default();
+        let slots = overall_slot_count(self.recorded_days());
+        let anchor = Self::live_anchor(&overview);
+        let (start_age, _) = self.overall_window(&overview).map_or(
+            (24 * HOUR_MS, 0),
+            |window| {
+                (
+                    anchor.saturating_sub(window.start_ms).max(0),
+                    anchor.saturating_sub(window.end_ms).max(0),
+                )
+            },
+        );
+        self.tasks.overall_picker_start = Some(slot_for_offset(slots, start_age, true));
+        self.tasks.overall_picker_end = None;
+        self.tasks.overall_picker_target = RangeEnd::Start;
+        self.tasks.overall_picker = true;
+        self.tasks.overall_picker_invalid = false;
+        self.tasks.range_picker = None;
+        self.tasks.range_picker_invalid = false;
+        self.tasks.follow_notice = false;
+        self.tasks.range_drag = None;
+        cx.notify();
+    }
+
+    fn apply_overall_picker(&mut self, cx: &mut Context<Self>) {
+        let overview = self.held.task_overview.get().cloned().unwrap_or_default();
+        let slots = overall_slot_count(self.recorded_days());
+        let anchor = Self::live_anchor(&overview);
+        let current = self.overall_window(&overview);
+        let fallback = |is_start: bool| {
+            current.map(|window| {
+                let age = if is_start {
+                    anchor.saturating_sub(window.start_ms).max(0)
+                } else {
+                    anchor.saturating_sub(window.end_ms).max(0)
+                };
+                slot_for_offset(slots, age, is_start)
+            })
+        };
+        let start_slot = self
+            .tasks
+            .overall_picker_start
+            .or_else(|| fallback(true))
+            .unwrap_or_else(|| slots.saturating_sub(24));
+        let end_slot = self
+            .tasks
+            .overall_picker_end
+            .or_else(|| fallback(false))
+            .unwrap_or_else(|| slots.saturating_sub(1));
+        if start_slot > end_slot {
+            self.tasks.overall_picker_invalid = true;
+            cx.notify();
+            return;
+        }
+        let start_age = overall_slot_start_age(slots, start_slot);
+        let end_age = overall_slot_end_age(slots, end_slot);
+        self.tasks.overall_offsets = Some((start_age, end_age));
+        self.tasks.selected_offsets = Some((start_age, end_age));
+        self.sync_relative_windows(&overview);
+        self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.follow_now = false;
+        let end_at = anchor.saturating_sub(end_age);
+        let horizon = Self::latest_activity(&overview).saturating_sub(HOUR_MS);
+        let near_latest = end_at >= horizon;
+        self.tasks.follow_detached = !near_latest;
+        if !near_latest && self.tasks.range_follow_latest != Some(false) {
+            self.tasks.range_follow_latest = Some(false);
+            self.prefs.set("taskRangeFollowLatest", false);
+        }
+        self.tasks.overall_picker = false;
+        self.tasks.overall_picker_invalid = false;
+        cx.notify();
+    }
+
+    fn reset_follow_24h(&mut self, overview: &TaskOverview, cx: &mut Context<Self>) {
+        const DAY_MS: i64 = 24 * HOUR_MS;
+        let span = Self::full_task_window(overview)
+            .map_or(DAY_MS, |full| full.span_ms().min(DAY_MS));
+        let anchor = Self::live_anchor(overview);
+        self.tasks.overall_offsets = Some((DAY_MS, 0));
+        self.tasks.selected_offsets = Some((span, 0));
+        self.tasks.follow_now = true;
+        self.tasks.range_mode = TaskRangeMode::Manual;
+        self.tasks.follow_detached = false;
+        self.tasks.range_follow_latest = Some(true);
+        self.prefs.set("taskRangeFollowLatest", true);
+        if let Some(overall) = self.overall_window(overview) {
+            let window =
+                TimeWindow::new(anchor.saturating_sub(span), anchor).clamped_within(&overall);
+            self.tasks.timeline_start = Some(window.start_ms);
+            self.tasks.timeline_end = Some(window.end_ms);
+        } else {
+            self.tasks.timeline_start = Some(anchor.saturating_sub(span));
+            self.tasks.timeline_end = Some(anchor);
+        }
+        self.tasks.follow_notice = false;
+        self.tasks.overall_picker = false;
+        self.tasks.overall_picker_invalid = false;
+        self.tasks.range_picker = None;
+        cx.notify();
+    }
+
+    fn overall_range_row(
+        &self,
+        overview: &TaskOverview,
+        directory_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let days = self.recorded_days();
+        let range_text = self.overall_window(overview).map_or_else(
+            || label("tasksTimeline.overallUnset"),
+            |window| {
+                format!(
+                    "{} → {}",
+                    short_local(window.start_ms),
+                    short_local(window.end_ms)
+                )
+            },
+        );
+        let bounds_cell = self.tasks.overall_row_bounds.clone();
+        let row = div()
+            .id("task-overall-range-row")
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(p.stroke)
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_cell.set(Some(bounds));
+                        bounds
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .w(px(directory_width))
+                    .flex_shrink_0()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .border_r_1()
+                    .border_color(p.stroke)
+                    .bg(p.layer)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(10.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .child(label("tasksTimeline.overallTitle")),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(34.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(10.))
+                    .pr(px(scrollbar::SIZE + tasks_charts::AXIS_WIDTH))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::font(10.))
+                            .text_color(p.muted)
+                            .font_features(theme::tabular())
+                            .child(range_text)
+                            .child(anchor_probe(
+                                "task-overall-range-text",
+                                self.nav.anchors.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(theme::font(9.5))
+                            .text_color(p.faint)
+                            .child(tr!("tasksTimeline.overallRecordDays", days = days)),
+                    )
+                    .child(self.timeline_button(
+                        "task-overall-range-open",
+                        label("tasksTimeline.overallOpen"),
+                        64.,
+                        Some(label("tasksTimeline.overallHint")),
+                        cx.listener(|this, _, _, cx| this.open_overall_picker(cx)),
+                    )),
+            )
+            .child(anchor_probe(
+                "task-overall-range-row",
+                self.nav.anchors.clone(),
+            ));
+        row.into_any_element()
+    }
+
+    fn overall_picker_popup(
+        &mut self,
+        _surface: Bounds<Pixels>,
+        row: Bounds<Pixels>,
+        directory_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.tasks.overall_picker {
+            return None;
+        }
+        let p = self.nav.palette;
+        let overview = self.held.task_overview.get().cloned().unwrap_or_default();
+        let days = self.recorded_days();
+        let slots = overall_slot_count(days);
+        let anchor = Self::live_anchor(&overview);
+        let target = self.tasks.overall_picker_target;
+        let start_slot = self.tasks.overall_picker_start;
+        let end_slot = self.tasks.overall_picker_end;
+        let target_slot = match target {
+            RangeEnd::Start => start_slot,
+            RangeEnd::End => end_slot,
+        };
+        let target_day = target_slot.map_or(days, |slot| slot / 24 + 1);
+        let preview_start = start_slot.map(|slot| overall_slot_bounds(anchor, slots, slot).0);
+        let preview_end = end_slot.map(|slot| overall_slot_bounds(anchor, slots, slot).1);
+        let unset = label("tasksTimeline.overallUnset");
+        let start_label = preview_start.map_or_else(|| unset.clone(), format_local_seconds);
+        let end_label = preview_end.map_or_else(|| unset.clone(), format_local_seconds);
+        let preview_range = tr!(
+            "tasksTimeline.overallPreview",
+            start = start_label.clone(),
+            end = end_label.clone()
+        );
+        let tab = |end: RangeEnd, id: &'static str, title: String, time: String| {
+            let active = target == end;
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .px(px(6.))
+                .py(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if active { p.accent.opacity(0.85) } else { p.stroke })
+                .bg(if active {
+                    p.accent.opacity(0.18)
+                } else {
+                    p.control_face
+                })
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.control_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tasks.overall_picker_target = end;
+                    this.tasks.overall_picker_invalid = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(theme::font(9.))
+                        .text_color(if active { p.ink } else { p.muted })
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(theme::font(9.5))
+                        .text_color(if active { p.ink } else { p.muted })
+                        .font_features(theme::tabular())
+                        .truncate()
+                        .child(time),
+                )
+                .child(anchor_probe(id, self.nav.anchors.clone()))
+                .into_any_element()
+        };
+        let tabs = div()
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .child(tab(
+                RangeEnd::Start,
+                "task-overall-tab-start",
+                label("tasksTimeline.overallStart"),
+                start_label.clone(),
+            ))
+            .child(tab(
+                RangeEnd::End,
+                "task-overall-tab-end",
+                label("tasksTimeline.overallEnd"),
+                end_label.clone(),
+            ));
+        let mut day_grid = div()
+            .id("task-overall-days")
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(4.))
+            .max_h(px(86.))
+            .overflow_y_scroll();
+        for day in 1..=days {
+            let selected = target_slot.is_some_and(|slot| slot / 24 + 1 == day);
+            let day_start_slot = (day - 1) * 24;
+            let day_end_slot = day_start_slot + 23;
+            let (day_start, _) = overall_slot_bounds(anchor, slots, day_start_slot);
+            let (_, day_end) = overall_slot_bounds(anchor, slots, day_end_slot);
+            let tip = tr!(
+                "tasksTimeline.overallDayTip",
+                day = day,
+                start = format_local_seconds(day_start),
+                end = format_local_seconds(day_end)
+            );
+            let anchors = self.nav.anchors.clone();
+            let id = SharedString::from(format!("task-overall-day-{day}"));
+            day_grid = day_grid.child(
+                div()
+                    .id(id.clone())
+                    .h(px(22.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if selected {
+                        p.accent.opacity(0.85)
+                    } else {
+                        p.stroke
+                    })
+                    .bg(if selected {
+                        p.accent.opacity(0.24)
+                    } else {
+                        p.control_face
+                    })
+                    .text_size(theme::font(9.5))
+                    .text_color(if selected { p.ink } else { p.muted })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
+                    .tooltip({
+                        let tip = tip.clone();
+                        move |window, cx| widgets::tooltip(tip.clone(), window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let target = this.tasks.overall_picker_target;
+                        let current = match target {
+                            RangeEnd::Start => this.tasks.overall_picker_start,
+                            RangeEnd::End => this.tasks.overall_picker_end,
+                        };
+                        let hour = current.map_or(
+                            if target == RangeEnd::Start { 1 } else { 24 },
+                            |slot| slot % 24 + 1,
+                        );
+                        let next = (day - 1) * 24 + (hour - 1);
+                        match target {
+                            RangeEnd::Start => this.tasks.overall_picker_start = Some(next),
+                            RangeEnd::End => this.tasks.overall_picker_end = Some(next),
+                        }
+                        this.tasks.overall_picker_invalid = false;
+                        cx.notify();
+                    }))
+                    .child(tr!("tasksTimeline.overallDay", day = day))
+                    .child(anchor_probe(id, anchors)),
+            );
+        }
+        let mut hour_grid = div().flex().flex_row().flex_wrap().gap(px(3.));
+        for hour in 1..=24u32 {
+            let selected = target_slot.is_some_and(|slot| slot % 24 + 1 == hour);
+            let slot = (target_day - 1) * 24 + (hour - 1);
+            let (from, to) = overall_slot_bounds(anchor, slots, slot);
+            let tip = tr!(
+                "tasksTimeline.overallHourTip",
+                start = format_local_seconds(from),
+                end = format_local_seconds(to)
+            );
+            let anchors = self.nav.anchors.clone();
+            let id = SharedString::from(format!("task-overall-hour-{hour}"));
+            hour_grid = hour_grid.child(
+                div()
+                    .id(id.clone())
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if selected {
+                        p.accent.opacity(0.85)
+                    } else {
+                        p.stroke
+                    })
+                    .bg(if selected {
+                        p.accent.opacity(0.24)
+                    } else {
+                        p.control_face
+                    })
+                    .text_size(theme::font(9.))
+                    .font_features(theme::tabular())
+                    .text_color(if selected { p.ink } else { p.muted })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
+                    .tooltip({
+                        let tip = tip.clone();
+                        move |window, cx| widgets::tooltip(tip.clone(), window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let target = this.tasks.overall_picker_target;
+                        let slots = overall_slot_count(this.recorded_days());
+                        let current = match target {
+                            RangeEnd::Start => this.tasks.overall_picker_start,
+                            RangeEnd::End => this.tasks.overall_picker_end,
+                        };
+                        let day = current.map_or(slots / 24, |slot| slot / 24 + 1);
+                        let next = (day - 1) * 24 + (hour - 1);
+                        match target {
+                            RangeEnd::Start => this.tasks.overall_picker_start = Some(next),
+                            RangeEnd::End => this.tasks.overall_picker_end = Some(next),
+                        }
+                        this.tasks.overall_picker_invalid = false;
+                        cx.notify();
+                    }))
+                    .child(hour.to_string())
+                    .child(anchor_probe(id, anchors)),
+            );
+        }
+        let viewport = window.viewport_size();
+        let popup_width = 360.;
+        let row_left = f32::from(row.left());
+        let viewport_width = f32::from(viewport.width);
+        let left = (row_left + directory_width + 4.)
+            .clamp(0., (viewport_width - popup_width).max(0.));
+        let popup_height = 380.;
+        let top = (f32::from(row.bottom()) - 4.)
+            .min((f32::from(viewport.height) - popup_height).max(0.))
+            .max(0.);
+        let panel = div()
+            .id("task-overall-popup")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(popup_width))
+            .p(px(8.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.stroke_strong)
+            .bg(p.raised)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.tasks.overall_picker = false;
+                    this.tasks.overall_picker_invalid = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme::font(11.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.muted)
+                            .child(label("tasksTimeline.overallPopupTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme::font(9.5))
+                            .text_color(p.faint)
+                            .child(tr!("tasksTimeline.overallRecordDays", days = days)),
+                    ),
+            )
+            .child(tabs)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(5.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.chart_surface.opacity(0.75))
+                    .child(
+                        div()
+                            .text_size(theme::font(9.5))
+                            .text_color(p.faint)
+                            .child(label("tasksTimeline.overallDaysTitle")),
+                    )
+                    .child(day_grid)
+                    .child(
+                        div()
+                            .text_size(theme::font(9.5))
+                            .text_color(p.faint)
+                            .child(label("tasksTimeline.overallHoursTitle")),
+                    )
+                    .child(hour_grid),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(4.))
+                    .child(
+                        div()
+                            .text_size(theme::font(10.))
+                            .text_color(p.ink.opacity(0.9))
+                            .font_features(theme::tabular())
+                            .child(preview_range)
+                            .child(anchor_probe(
+                                "task-overall-preview-range",
+                                self.nav.anchors.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.))
+                            .text_size(theme::font(9.))
+                            .text_color(p.faint)
+                            .font_features(theme::tabular())
+                            .child(format!(
+                                "{}: {start_label}",
+                                label("tasksTimeline.overallStart")
+                            ))
+                            .child(format!(
+                                "{}: {end_label}",
+                                label("tasksTimeline.overallEnd")
+                            )),
+                    ),
+            )
+            .when(self.tasks.overall_picker_invalid, |panel| {
+                panel.child(
+                    div()
+                        .text_size(theme::font(10.))
+                        .text_color(p.danger)
+                        .child(label("tasksTimeline.overallInvalid")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(self.timeline_button(
+                        "task-overall-cancel",
+                        label("common.cancel"),
+                        60.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            this.tasks.overall_picker = false;
+                            this.tasks.overall_picker_invalid = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.timeline_button(
+                        "task-overall-apply",
+                        label("tasksTimeline.rangeApply"),
+                        60.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            this.apply_overall_picker(cx);
+                        }),
+                    )),
+            );
+        let layer = div()
+            .id("task-overall-picker-layer")
+            .relative()
+            .w(viewport.width)
+            .h(viewport.height)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tasks.overall_picker = false;
+                    this.tasks.overall_picker_invalid = false;
+                    cx.notify();
+                }),
+            )
+            .child(panel);
+        Some(
+            deferred(
+                gpui_kit::gpui::anchored()
+                    .position(gpui_kit::gpui::point(px(0.), px(0.)))
+                    .child(layer),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY - 1)
+            .into_any_element(),
+        )
+    }
+
+    fn follow_notice_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tasks.follow_notice {
+            return None;
+        }
+        let p = self.nav.palette;
+        let viewport = window.viewport_size();
+        let panel = div()
+            .id("task-follow-notice")
+            .w(px(380.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.stroke_strong)
+            .bg(p.raised)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.tasks.follow_notice = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(theme::font(12.5))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_color(p.ink)
+                    .child(label("tasksTimeline.followUnavailableTitle")),
+            )
+            .child(
+                div()
+                    .text_size(theme::font(11.))
+                    .text_color(p.muted)
+                    .child(label("tasksTimeline.followUnavailableBody")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(self.timeline_button(
+                        "task-follow-notice-cancel",
+                        label("common.cancel"),
+                        72.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            this.tasks.follow_notice = false;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.timeline_button(
+                        "task-follow-reset",
+                        label("tasksTimeline.followReset24h"),
+                        196.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            let overview =
+                                this.held.task_overview.get().cloned().unwrap_or_default();
+                            this.reset_follow_24h(&overview, cx);
+                        }),
+                    )),
+            )
+            .child(anchor_probe(
+                "task-follow-notice",
+                self.nav.anchors.clone(),
+            ));
+        let layer = div()
+            .id("task-follow-notice-layer")
+            .relative()
+            .w(viewport.width)
+            .h(viewport.height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(p.background.opacity(0.28))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tasks.follow_notice = false;
+                    cx.notify();
+                }),
+            )
+            .child(panel);
+        Some(
+            deferred(
+                gpui_kit::gpui::anchored()
+                    .position(gpui_kit::gpui::point(px(0.), px(0.)))
+                    .child(layer),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element(),
+        )
     }
 
     fn timeline_button(
@@ -4243,7 +5277,7 @@ impl Desktop {
                 label("tasksTimeline.rangeDragHint"),
                 Rc::new(cx.listener(|this, _, _, cx| {
                     let overview = this.held.task_overview.get().cloned().unwrap_or_default();
-                    if let Some(full) = Self::full_task_window(&overview) {
+                    if let Some(full) = this.overall_window(&overview) {
                         let current = this
                             .timeline_window(&overview)
                             .unwrap_or(full)
@@ -4253,6 +5287,9 @@ impl Desktop {
                     }
                     this.tasks.range_mode = TaskRangeMode::Manual;
                     this.tasks.follow_now = false;
+                    this.tasks.selected_offsets = None;
+                    this.tasks.overall_picker = false;
+                    this.tasks.follow_notice = false;
                     cx.notify();
                 })),
             ))

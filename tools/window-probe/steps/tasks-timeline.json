@@ -3486,7 +3486,7 @@
       "label": "follow-toggle-on",
       "expect": {
         "tasksTimeline.followLatestEnabled": true,
-        "tasksTimeline.followingLatest": false
+        "tasksTimeline.followingLatest": true
       }
     },
     {
@@ -3519,7 +3519,7 @@
       "label": "follow-on-at-end",
       "expect": {
         "tasksTimeline.dragging": false,
-        "tasksTimeline.followingLatest": false,
+        "tasksTimeline.followingLatest": true,
         "tasksTimeline.followLatestEnabled": true,
         "tasksTimeline.endAtOrigin": true,
         "tasksTimeline.plotAligned": true

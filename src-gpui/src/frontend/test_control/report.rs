@@ -576,12 +576,12 @@ impl Desktop {
         });
         let has_full_range = overview
             .is_some_and(|overview| overview.monitor_range.is_some() || !overview.tasks.is_empty());
-        let full_range = overview
-            .and_then(Desktop::full_task_window)
+        let overall_range = overview
+            .and_then(|overview| self.overall_window(overview))
             .filter(|_| has_full_range);
         let endpoint = |handle_id: &str, selected_time: Option<i64>| {
-            let (Some(handle), Some(range), Some(full)) =
-                (anchors.get(handle_id), range, full_range)
+            let (Some(handle), Some(range), Some(overall)) =
+                (anchors.get(handle_id), range, overall_range)
             else {
                 return false;
             };
@@ -593,8 +593,13 @@ impl Desktop {
             else {
                 return false;
             };
-            let raw_start = full.fraction_at(selected_start).clamp(0., 1.);
-            let raw_end = full.fraction_at(selected_end).clamp(0., 1.);
+            let selected = argus_view_logic::task_timeline::TimeWindow::new(
+                selected_start,
+                selected_end,
+            )
+            .clamped_within(&overall);
+            let raw_start = overall.fraction_at(selected.start_ms).clamp(0., 1.);
+            let raw_end = overall.fraction_at(selected.end_ms).clamp(0., 1.);
             let start_fraction = raw_start.min(0.996);
             let end_fraction = raw_end.max(start_fraction + 0.004).min(1.);
             let fraction = if handle_id == "task-range-start-handle" {
@@ -605,6 +610,28 @@ impl Desktop {
             let target = f32::from(range.left()) + fraction * f32::from(range.size.width);
             close(f32::from(handle.center().x), target)
         };
+        let follow_available = overview.is_some_and(|overview| self.follow_available(overview));
+        let (hatch_left, hatch_right) = overview
+            .map(|overview| self.range_hatches(overview))
+            .unwrap_or((None, None));
+        let hatch_json = |range: Option<(i64, i64)>| match range {
+            Some((from, to)) => json!({
+                "visible": true,
+                "from": from,
+                "to": to,
+                "durationMs": to.saturating_sub(from),
+                "text": Desktop::hatch_text(to.saturating_sub(from)),
+            }),
+            None => json!({"visible": false}),
+        };
+        let slots = Desktop::overall_slot_count_for(self.recorded_days());
+        let anchor = overview.map_or(0, Desktop::live_anchor);
+        let picker_start = self.tasks.overall_picker_start;
+        let picker_end = self.tasks.overall_picker_end;
+        let picker_preview_start =
+            picker_start.map(|slot| Desktop::overall_slot_bounds_for(anchor, slots, slot).0);
+        let picker_preview_end =
+            picker_end.map(|slot| Desktop::overall_slot_bounds_for(anchor, slots, slot).1);
         json!({
             "ruler": rect("task-time-ruler"),
             "range": rect("task-range-track"),
@@ -633,6 +660,40 @@ impl Desktop {
             "directoryDragging": self.tasks.directory_drag.is_some(),
             "followingLatest": self.tasks.follow_now,
             "followLatestEnabled": self.tasks.range_follow_latest.unwrap_or(true),
+            "followAvailable": follow_available,
+            "followDetached": self.tasks.follow_detached,
+            "followNotice": {
+                "open": self.tasks.follow_notice,
+                "rect": rect("task-follow-notice"),
+                "reset": rect("task-follow-reset"),
+            },
+            "overall": {
+                "row": rect("task-overall-range-row"),
+                "text": rect("task-overall-range-text"),
+                "open": rect("task-overall-range-open"),
+                "days": self.recorded_days(),
+                "start": overall_range.map(|window| window.start_ms),
+                "end": overall_range.map(|window| window.end_ms),
+            },
+            "overallOffsets": self.tasks.overall_offsets,
+            "selectedOffsets": self.tasks.selected_offsets,
+            "overallPicker": {
+                "open": self.tasks.overall_picker,
+                "target": self.overall_picker_target_key(),
+                "startSlot": picker_start,
+                "endSlot": picker_end,
+                "previewStart": picker_preview_start,
+                "previewEnd": picker_preview_end,
+                "invalid": self.tasks.overall_picker_invalid,
+                "previewRect": rect("task-overall-preview-range"),
+                "popup": rect("task-overall-popup"),
+            },
+            "rangeHatches": {
+                "left": hatch_json(hatch_left),
+                "right": hatch_json(hatch_right),
+                "leftRect": rect("task-range-hatch-left"),
+                "rightRect": rect("task-range-hatch-right"),
+            },
             "fileStrip": file_strip,
             "timelineLogos": timeline_logos,
         })
