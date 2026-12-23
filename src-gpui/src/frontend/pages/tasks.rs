@@ -4269,24 +4269,28 @@ impl Desktop {
                     .absolute()
                     .left(px(10.))
                     .right(px(6.))
-                    .top(px(56.))
+                    .top(px(35.))
                     .flex()
                     .flex_col()
                     .gap(px(0.))
-                    .text_size(theme::font(9.5))
-                    .text_color(p.muted)
-                    .font_features(theme::tabular())
+                    .text_size(theme::font(8.5))
                     .line_height(px(10.))
+                    .font_features(theme::tabular())
+                    .whitespace_nowrap()
                     .child(if let Some((date_line, time_line)) = overall_lines {
                         div()
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(theme::font(8.5))
+                                    .text_size(theme::font(8.))
                                     .text_color(p.faint)
                                     .child(date_line),
                             )
-                            .child(div().child(time_line))
+                            .child(
+                                div()
+                                    .text_color(p.ink.opacity(0.9))
+                                    .child(time_line),
+                            )
                             .into_any_element()
                     } else {
                         div().child(label("tasksTimeline.overallUnset")).into_any_element()
