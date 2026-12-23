@@ -1492,13 +1492,8 @@ impl Desktop {
             .map(|(start, _)| start)
             .unwrap_or(latest);
         let live_start = earliest.saturating_sub(HOUR_MS);
-        let left = (selected.start_ms < live_start)
-            .then(|| {
-                (
-                    selected.start_ms.max(overall.start_ms),
-                    live_start.min(overall.end_ms),
-                )
-            })
+        let left = (overall.start_ms < live_start)
+            .then(|| (overall.start_ms, live_start.min(overall.end_ms)))
             .filter(|(start, end)| end > start);
         let live_end = latest.saturating_sub(HOUR_MS);
         let right = (selected.end_ms < live_end)
@@ -5127,7 +5122,11 @@ impl Desktop {
                             this.apply_overall_picker(cx);
                         }),
                     )),
-            );
+            )
+            .child(anchor_probe(
+                "task-overall-popup",
+                self.nav.anchors.clone(),
+            ));
         let layer = div()
             .id("task-overall-picker-layer")
             .relative()
@@ -5284,7 +5283,15 @@ impl Desktop {
                 .tooltip(move |window, cx| widgets::tooltip(tip.clone(), window, cx));
         }
         control
-            .child(text.into())
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_center()
+                    .child(text.into()),
+            )
             .child(anchor_probe(id, self.nav.anchors.clone()))
             .into_any_element()
     }
