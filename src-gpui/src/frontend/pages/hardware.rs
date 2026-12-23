@@ -51,6 +51,7 @@ const KEY_STEP: f32 = 16.;
 /// When `pan` is true the drag pans the camera target instead of rotating.
 #[derive(Clone, Copy, Debug)]
 struct SceneDrag {
+    button: MouseButton,
     start_x: f32,
     start_y: f32,
     last_x: f32,
@@ -403,6 +404,11 @@ impl Desktop {
             "yaw": self.hardware.camera.yaw,
             "pitch": self.hardware.camera.pitch,
             "distance": self.hardware.camera.distance,
+            "target": [
+                self.hardware.camera.target.x,
+                self.hardware.camera.target.y,
+                self.hardware.camera.target.z,
+            ],
             "hover": self.hardware.hover.map(PartId::key),
             "selected": self.hardware.selected.map(PartId::key),
             "hoverZone": self.hardware.hover_zone.map(ZoneId::key),
@@ -2478,6 +2484,7 @@ impl Desktop {
                     let x = f32::from(event.position.x);
                     let y = f32::from(event.position.y);
                     this.hardware.drag = Some(SceneDrag {
+                        button: MouseButton::Left,
                         start_x: x,
                         start_y: y,
                         last_x: x,
@@ -2495,6 +2502,7 @@ impl Desktop {
                     let x = f32::from(event.position.x);
                     let y = f32::from(event.position.y);
                     this.hardware.drag = Some(SceneDrag {
+                        button: MouseButton::Right,
                         start_x: x,
                         start_y: y,
                         last_x: x,
@@ -2507,7 +2515,11 @@ impl Desktop {
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.hardware.drag.is_some() {
-                    if !event.dragging() {
+                    if !this
+                        .hardware
+                        .drag
+                        .is_some_and(|drag| event.pressed_button == Some(drag.button))
+                    {
                         this.hardware.drag = None;
                         cx.notify();
                         return;
@@ -2533,7 +2545,9 @@ impl Desktop {
                     }
                     if let Some((dx, dy)) = delta {
                         if pan {
-                            this.hardware.camera.drag_pan(dx, dy);
+                            let height = (*this.hardware.scene_bounds.borrow())
+                                .map_or(HW_SCENE_DEFAULT, |bounds| f32::from(bounds.size.height));
+                            this.hardware.camera.drag_pan(dx, dy, height);
                         } else {
                             this.hardware.camera.drag(dx, dy);
                         }
@@ -2588,9 +2602,13 @@ impl Desktop {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    let Some(drag) = this.hardware.drag.take() else {
+                    let Some(drag) = this.hardware.drag else {
                         return;
                     };
+                    if drag.button != MouseButton::Left {
+                        return;
+                    }
+                    this.hardware.drag = None;
                     if drag.moved {
                         cx.notify();
                         return;
@@ -2649,10 +2667,41 @@ impl Desktop {
                     cx.notify();
                 }),
             )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this
+                        .hardware
+                        .drag
+                        .is_some_and(|drag| drag.button == MouseButton::Right)
+                    {
+                        this.hardware.drag = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.hardware.drag.take().is_some() {
+                    if this
+                        .hardware
+                        .drag
+                        .is_some_and(|drag| drag.button == MouseButton::Left)
+                    {
+                        this.hardware.drag = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this
+                        .hardware
+                        .drag
+                        .is_some_and(|drag| drag.button == MouseButton::Right)
+                    {
+                        this.hardware.drag = None;
                         cx.notify();
                     }
                 }),

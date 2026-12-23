@@ -100,13 +100,14 @@
 
 ### 指针与触摸
 
-`pointer` 的值为 `{ "at"?, "fraction"?, "event", "dx"?, "dy"?, "clicks"?, "modifiers"? }`，各字段如下：
+`pointer` 的值为 `{ "at"?, "fraction"?, "event", "dx"?, "dy"?, "clicks"?, "modifiers"?, "button"? }`，各字段如下：
 
 - `event`：悬停、按下、按住移动或松开；`context` 为右键单击，`double` 为左键双击。`hover` 在实时数据下也生效，其余事件仅模拟快照。
 - `clicks`：`down` 带 `"clicks": 2` 时为双击的第二次按下，可接着按住移动；`up` 带 `"clicks": 2` 时为结束双击的松开。分开发送的两次单击可模拟间隔较长的双击。
 - `at`：已记录元素、`header:<列>`、`row:<行序号>`（当前表格中从 0 起的行）、`about-scroll` 或窗口内坐标 `[x, y]`。省略 `at` 时相对于手势起点，元素在拖动中移动也不影响。
 - `fraction`：`[fx, fy]`，指定元素内的相对位置，默认中心。
 - `modifiers`：`ctrl`、`shift` 或 `ctrl-shift`，本步骤的输入期间按住的修饰键，用于进程列表的多选。修饰键在本步骤触发的处理完成后才松开，与真实输入相同；按下与松开分两步发送时，两步都要带上。
+- `button`：`right` 时 `down`、按住移动与 `up` 使用右键，默认左键；`context` 与 `double` 不受此字段影响。
 
 `touch` 的值为 `{ "id", "at"?, "fraction"?, "event", "dx"?, "dy"? }`，事件经正式手势识别路径。`event` 为 `down`、`move`、`up`、`cancel` 或 `tap`。每次接触使用新的 `id`，同一次接触保持不变；`at` 与 `fraction` 同 `pointer`。长按需在 `down` 后等待至少 500 ms。
 
@@ -347,6 +348,7 @@
 | `cpuTemperatureHistory` | CPU 温度曲线最近 60 个样本的个数、其中缺测的个数与最新读数 |
 | `history` | 历史页的范围、视图、选区、曲线、数据点与悬停处，进程表选中行与焦点（`tableSelected`、`tableFocused`），范围对话框（`pickerState`） |
 | `tasksTimeline` | 任务页时间轴主尺、范围轨、曲线区与手柄边界，控件同排与标签居中，游标和范围拖拽，跟随开关可用性与提示，整体范围与天/小时选择，两端斜线区域，目录图标与文件活动栏 |
+| `hardware` | 硬件中心：设备形态、3D 场景相机（`yaw`、`pitch`、`distance`、`target`）与部件/网格选择、标注和自检、外观及设备管理器状态 |
 | `watch` | 进程观察的 PID、状态、运行次数、数据点与缺测数，以及历史页上的曲线 |
 | `watchAction` | 仅模拟快照：最近一次发出的进程观察操作 |
 | `sections` | 两页列表中标出的分组、卡片的左侧位置与宽度，搜索后可见的分组与卡片数（`search`），收起的卡片（`folded`）与视野顶部的分组（`atTop`） |

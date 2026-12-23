@@ -224,13 +224,17 @@ impl Camera {
         self.distance = (self.distance * factor.clamp(0.5, 1.5)).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
 
-    /// Pans the camera target by a drag of `dx`, `dy` pixels.  Dragging
-    /// right moves the scene left; dragging down moves it up.  The shift
-    /// scales with distance so close-ups pan in smaller increments.
-    const PAN_UNITS_PER_PIXEL: f32 = 0.022;
-    pub fn drag_pan(&mut self, dx: f32, dy: f32) {
+    /// Pans the camera target by a drag of `dx`, `dy` pixels in a viewport
+    /// `height` pixels tall: the model follows the pointer, so dragging right
+    /// moves the scene right and dragging down moves it down. The shift scales
+    /// with distance so the model moves by the same screen distance at any
+    /// zoom.
+    pub fn drag_pan(&mut self, dx: f32, dy: f32, height: f32) {
+        if height <= 1. || (dx == 0. && dy == 0.) {
+            return;
+        }
         let (right, up, _) = self.basis();
-        let scale = self.distance * Self::PAN_UNITS_PER_PIXEL / DEFAULT_DISTANCE;
+        let scale = self.distance / self.focal(height);
         self.target = self.target + right.scale(-dx * scale) + up.scale(dy * scale);
     }
 
@@ -398,6 +402,51 @@ mod tests {
         assert_eq!(camera.pitch, MAX_PITCH);
         camera.drag(0., -10_000.);
         assert_eq!(camera.pitch, MIN_PITCH);
+    }
+
+    #[test]
+    fn panning_moves_the_scene_with_the_pointer_at_any_height_and_zoom() {
+        for height in [320., 440., 760.] {
+            for distance in [MIN_DISTANCE, 36., MAX_DISTANCE] {
+                let mut camera = Camera {
+                    distance,
+                    ..Camera::reset()
+                };
+                let origin = Vec3::ZERO;
+                let before = camera.project(origin, 900., height).unwrap();
+                camera.drag_pan(90., -30., height);
+                let after = camera.project(origin, 900., height).unwrap();
+                assert!(
+                    (after.x - before.x - 90.).abs() < 0.02,
+                    "height {height}, distance {distance}: x moved {}",
+                    after.x - before.x
+                );
+                assert!(
+                    (after.y - before.y + 30.).abs() < 0.02,
+                    "height {height}, distance {distance}: y moved {}",
+                    after.y - before.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn panning_keeps_the_view_orientation_and_ignores_a_missing_viewport() {
+        let mut camera = Camera::reset();
+        let before = camera;
+        camera.drag_pan(120., 45., 440.);
+        assert_eq!(camera.yaw, before.yaw);
+        assert_eq!(camera.pitch, before.pitch);
+        assert_eq!(camera.distance, before.distance);
+        assert_ne!(camera.target, before.target);
+        assert!(
+            camera.target.y > 0.,
+            "dragging down moves the target up: {:?}",
+            camera.target
+        );
+        let mut untouched = Camera::reset();
+        untouched.drag_pan(120., 45., 0.);
+        assert_eq!(untouched.target, Vec3::ZERO);
     }
 
     #[test]

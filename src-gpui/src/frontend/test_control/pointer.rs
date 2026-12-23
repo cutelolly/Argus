@@ -306,6 +306,11 @@ impl Desktop {
                     _ => {}
                 }
             } else if touch.is_none() {
+                let button = if step["button"].as_str() == Some("right") {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
                 match step["event"].as_str() {
                     Some("hover") => pointer.push(moved(at, None)),
                     _ if !presses => {}
@@ -328,14 +333,14 @@ impl Desktop {
                     // `clicks` 2: the second press of a double-click, held.
                     Some("down") => pointer.push(PlatformInput::MouseDown(MouseDownEvent {
                         position: at,
-                        button: MouseButton::Left,
+                        button,
                         click_count: step["clicks"].as_u64().map_or(1, |clicks| clicks as usize),
                         ..Default::default()
                     })),
                     // `clicks` 2: the release that ends a double-click.
                     Some("up") => pointer.push(PlatformInput::MouseUp(MouseUpEvent {
                         position: at,
-                        button: MouseButton::Left,
+                        button,
                         click_count: step["clicks"].as_u64().map_or(1, |clicks| clicks as usize),
                         ..Default::default()
                     })),
@@ -357,7 +362,7 @@ impl Desktop {
                             ..Default::default()
                         }),
                     ]),
-                    _ => pointer.push(moved(at, Some(MouseButton::Left))),
+                    _ => pointer.push(moved(at, Some(button))),
                 }
             }
         }
