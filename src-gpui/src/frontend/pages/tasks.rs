@@ -370,7 +370,8 @@ fn format_hatch_span(ms: i64) -> String {
     }
 }
 
-/// Compact span using English unit abbreviations (d/h/m/s) to minimise width.
+/// Compact span using English unit abbreviations with spaces (d/h/m/s) to
+/// minimise width while keeping the numeral and unit visually separated.
 fn format_hatch_span_short(ms: i64) -> String {
     let seconds = (ms.max(0) / 1000) as u64;
     let days = seconds / 86_400;
@@ -378,13 +379,13 @@ fn format_hatch_span_short(ms: i64) -> String {
     let minutes = (seconds % 3_600) / 60;
     let secs = seconds % 60;
     if days > 0 {
-        format!("{days}d {hours}h {minutes}m")
+        format!("{days} d {hours} h {minutes} m")
     } else if hours > 0 {
-        format!("{hours}h {minutes}m")
+        format!("{hours} h {minutes} m")
     } else if minutes > 0 {
-        format!("{minutes}m {secs}s")
+        format!("{minutes} m {secs} s")
     } else {
-        format!("{secs}s")
+        format!("{secs} s")
     }
 }
 
@@ -4300,7 +4301,7 @@ impl Desktop {
                             .flex()
                             .flex_row()
                             .items_start()
-                            .gap(px(4.))
+                            .gap(px(12.))
                             .child(
                                 div()
                                     .flex()
