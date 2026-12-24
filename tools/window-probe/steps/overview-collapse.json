@@ -1,0 +1,9 @@
+{
+  "about": "本机配置面板折叠/展开验证（模拟快照）：折叠后整个硬件列表收起为紧凑一行（图标+标题+摘要），再次展开还原。截取展开态、折叠态与再次展开后的画面。",
+  "window": [1500, 900],
+  "steps": [
+    {"control":{"page":"processes","view":"list","details":"open","motion":"off","uiMotion":"off","sort":"name","pointerOutside":true,"preference":{"overviewHardwareVisible":true}},"capture":"expanded"},
+    {"control":{"preference":{"overviewHardwareVisible":false},"pointerOutside":true},"capture":"collapsed"},
+    {"control":{"preference":{"overviewHardwareVisible":true},"pointerOutside":true},"capture":"reexpanded"}
+  ]
+}

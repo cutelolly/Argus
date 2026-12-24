@@ -1524,6 +1524,13 @@ impl Desktop {
         } else {
             "details.overview.show"
         });
+        // 折叠态拼一行紧凑摘要：CPU、内存、显卡的名称，分号隔开。
+        let summary = parts
+            .iter()
+            .map(|part| part.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         let controls = div()
             .flex()
             .gap(px(2.))
@@ -1540,7 +1547,7 @@ impl Desktop {
             )
             .child(self.details_icon_button(
                 "overview-visibility",
-                if visible { "EyeIcon" } else { "EyeOffIcon" },
+                if visible { "ChevronUp" } else { "ChevronDown" },
                 visibility,
                 FrontendAction::Preference("overviewHardwareVisible".into(), json!(!visible)),
                 px(16.),
@@ -1558,6 +1565,48 @@ impl Desktop {
                 controls,
             )
             .items_center();
+        // 折叠态：只渲染紧凑一行（图标 + 标题 + 摘要 + 展开按钮），
+        // 不再显示完整标题栏、新手提示与部件列表，再次点击展开还原。
+        if !visible {
+            let expand = self.details_icon_button(
+                "overview-expand",
+                "ChevronDown",
+                label("details.overview.show"),
+                FrontendAction::Preference("overviewHardwareVisible".into(), json!(true)),
+                px(16.),
+                cx,
+            );
+            let collapsed = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .p(px(4.))
+                .rounded(px(6.))
+                .hover(move |style| style.bg(p.hover))
+                .child(
+                    icon("ComputerIcon", p.ink)
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_shrink_0()
+                        .child(label("details.overview.title")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::font(12.))
+                        .text_color(p.muted)
+                        .child(summary),
+                )
+                .child(expand);
+            return collapsed.into_any_element();
+        }
         let accent = p.accent;
         let tip = |glyph: &str, content: AnyElement| {
             div()
