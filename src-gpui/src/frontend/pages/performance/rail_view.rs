@@ -1209,7 +1209,14 @@ impl Desktop {
                     .border_1()
                     .border_color(p.stroke)
                     .rounded(px(6.))
-                    .bg(p.layer_strong)
+                    // 护眼黄主题下选中项使用比页面背景更暗的暖米棕
+                    // （control_checked），与设置页等左侧导航的选中样式一致，
+                    // 不使用近白色的 layer_strong。
+                    .bg(if theme::eye_active() {
+                        p.control_checked
+                    } else {
+                        p.layer_strong
+                    })
                     .child(
                         div()
                             .absolute()
