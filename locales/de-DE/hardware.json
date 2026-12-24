@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound Audio",
     "auraHeader": "Aura RGB",
     "sataPower": "SATA-Strom",
-    "frontButtons": "Tasten auf dem Board"
+    "frontButtons": "Tasten auf dem Board",
+    "debugLed": "POST-Fehler-LEDs",
+    "debugLedRange": "CPU · Speicher · Boot-Gerät · Grafik"
   },
   "state": {
     "unknown": "Unbekannt",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "Etwa {value} können bereinigt werden",
       "appsOk": "{count} Programme installiert",
       "appsMany": "{count} Programme installiert; erwägen Sie, ungenutzte zu deinstallieren"
-    }
+    },
+    "postCode": "POST-Code",
+    "powerSource": "Stromversorgung",
+    "powerAc": "Netzstrom",
+    "powerCharging": "Lädt",
+    "powerBattery": "Akku",
+    "powerAcFull": "Netzstrom (voll)"
   },
   "deviceState": {
     "started": "Wird normal ausgeführt",

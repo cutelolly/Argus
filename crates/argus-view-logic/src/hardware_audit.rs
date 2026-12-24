@@ -223,6 +223,9 @@ fn is_private_fact(label_key: &str) -> bool {
         "performance.battery.manufacturer"
             | "performance.cpu.boardSensor"
             | "performance.disk.volumes"
+            // Power-source facts carry the word "Battery" / "Akku" / "Batería"
+            // in many locales; the copied report must stay generic.
+            | "hardware.check.powerSource"
     )
 }
 
@@ -1379,6 +1382,47 @@ fn board_item(snapshot: &Snapshot, service: ServiceAudit) -> HardwareAuditItem {
                 ));
             }
         }
+        // POST debug LED checkpoint: when the firmware left a non-zero code
+        // on port 0x80h, record it with the subsystem it stalled on.
+        if let Some(code) = sensors.post_code {
+            facts.push(fact(
+                "hardware.check.postCode",
+                format!(
+                    "POST {code:02X} · {}",
+                    crate::hardware_scene::post_code_subsystem(code)
+                ),
+            ));
+        }
+    }
+    // Power source / battery state: record whether the machine runs on AC
+    // power, charging, or battery, so the audit report keeps a complete
+    // power-status snapshot alongside the board readings.
+    for battery in &snapshot.hardware.batteries {
+        let power_state = match battery.state {
+            "charging" => argus_core::i18n::text("hardware.check.powerCharging"),
+            "discharging" => argus_core::i18n::text("hardware.check.powerBattery"),
+            "full" => argus_core::i18n::text("hardware.check.powerAcFull"),
+            _ => argus_core::i18n::text("hardware.check.powerAc"),
+        };
+        facts.push(fact(
+            "hardware.check.powerSource",
+            format!(
+                "{} · {:.0}%{}",
+                power_state,
+                battery.percent,
+                battery
+                    .remaining
+                    .map(|s| format!(" · {}:{:02}", s / 3600, (s % 3600) / 60))
+                    .unwrap_or_default()
+            ),
+        ));
+    }
+    if snapshot.hardware.batteries.is_empty() {
+        // Desktops report no battery; record AC line status explicitly.
+        facts.push(fact(
+            "hardware.check.powerSource",
+            argus_core::i18n::text("hardware.check.powerAc"),
+        ));
     }
     let mut status = if facts.is_empty() {
         CheckStatus::Skipped

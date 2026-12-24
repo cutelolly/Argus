@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound audio",
     "auraHeader": "Aura addressable RGB header",
     "sataPower": "SATA power header",
-    "frontButtons": "On-board power & reset buttons"
+    "frontButtons": "On-board power & reset buttons",
+    "debugLed": "POST debug LEDs",
+    "debugLedRange": "CPU · memory · boot device · GPU"
   },
   "state": {
     "unknown": "Unknown",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "About {value} can be cleaned",
       "appsOk": "{count} programs installed",
       "appsMany": "{count} programs installed; consider uninstalling unused ones"
-    }
+    },
+    "postCode": "POST code",
+    "powerSource": "Power source",
+    "powerAc": "AC power",
+    "powerCharging": "Charging",
+    "powerBattery": "Battery",
+    "powerAcFull": "AC power (full)"
   },
   "deviceState": {
     "started": "Running normally",

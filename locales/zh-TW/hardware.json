@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound 音訊遮罩盒",
     "auraHeader": "Aura 可定址 RGB 針腳",
     "sataPower": "SATA 供電針腳",
-    "frontButtons": "板載電源與重設按鈕"
+    "frontButtons": "板載電源與重設按鈕",
+    "debugLed": "主板故障指示燈",
+    "debugLedRange": "CPU · 記憶體 · 開機裝置 · 顯示卡"
   },
   "state": {
     "unknown": "未知",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "可清理約 {value}",
       "appsOk": "已安裝 {count} 個程式",
       "appsMany": "已安裝 {count} 個程式，可考慮解除安裝不用的項目"
-    }
+    },
+    "postCode": "POST 故障碼",
+    "powerSource": "電源狀態",
+    "powerAc": "交流電源",
+    "powerCharging": "充電中",
+    "powerBattery": "電池供電",
+    "powerAcFull": "交流電源（已充飽）"
   },
   "deviceState": {
     "started": "正常運作",

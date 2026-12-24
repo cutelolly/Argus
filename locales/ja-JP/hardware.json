@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound オーディオ",
     "auraHeader": "Aura RGB ヘッダー",
     "sataPower": "SATA 電源ヘッダー",
-    "frontButtons": "ボード上電源ボタン"
+    "frontButtons": "ボード上電源ボタン",
+    "debugLed": "POST 診断 LED",
+    "debugLedRange": "CPU · メモリ · 起動デバイス · GPU"
   },
   "state": {
     "unknown": "不明",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "約 {value} をクリーンアップ可能",
       "appsOk": "{count} 個のプログラムがインストールされています",
       "appsMany": "{count} 個のプログラムがインストールされています。使わないものはアンインストールを検討してください"
-    }
+    },
+    "postCode": "POST コード",
+    "powerSource": "電源状態",
+    "powerAc": "AC電源",
+    "powerCharging": "充電中",
+    "powerBattery": "バッテリー",
+    "powerAcFull": "AC電源（満充電）"
   },
   "deviceState": {
     "started": "正常に動作中",

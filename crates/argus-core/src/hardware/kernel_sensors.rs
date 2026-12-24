@@ -474,6 +474,11 @@ pub struct CpuSensors {
     pub board_sensor: Option<String>,
     pub board_fans: Vec<CpuFanReading>,
     pub board_metrics: Vec<BoardMetric>,
+    /// The last POST code read from I/O port 0x80h. When the firmware left
+    /// a non-zero code there, it marks the subsystem that stalled power-on
+    /// self-test; `None` means the port answered 00h (POST completed) or
+    /// the sensor driver was unavailable.
+    pub post_code: Option<u8>,
     pub limits: Vec<CpuLimitStatus>,
 }
 

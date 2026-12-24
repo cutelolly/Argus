@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound",
     "auraHeader": "Aura RGB",
     "sataPower": "SATA power",
-    "frontButtons": "On-board buttons"
+    "frontButtons": "On-board buttons",
+    "debugLed": "مؤشرات التشخيص POST",
+    "debugLedRange": "CPU · الذاكرة · جهاز الإقلاع · GPU"
   },
   "state": {
     "unknown": "غير معروف",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "يمكن تنظيف نحو {value}",
       "appsOk": "تم تثبيت {count} برنامجًا",
       "appsMany": "تم تثبيت {count} برنامجًا؛ يمكن التفكير في إلغاء تثبيت غير المستخدمة"
-    }
+    },
+    "postCode": "رمز POST",
+    "powerSource": "مصدر الطاقة",
+    "powerAc": "طاقة التيار المتردد",
+    "powerCharging": "قيد الشحن",
+    "powerBattery": "بطارية",
+    "powerAcFull": "طاقة التيار المتردد (ممتلئة)"
   },
   "deviceState": {
     "started": "يعمل بشكل طبيعي",

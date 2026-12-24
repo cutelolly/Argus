@@ -265,8 +265,28 @@ impl Board {
                 });
             }
         }
+        // Read the POST code from I/O port 0x80h through the same LPC module.
+        // A completed POST leaves 00h there; a stalled board keeps the last
+        // checkpoint, which maps to the subsystem the debug LEDs indicate.
+        frame.post_code = read_post_code(&chip.module);
         self.failed_at = None;
     }
+}
+
+/// The standard POST diagnostic port. The firmware writes each checkpoint
+/// here during power-on self-test; on a healthy completion it leaves 00h,
+/// and on a stall it keeps the code of the failing stage.
+const POST_PORT: u16 = 0x80;
+
+/// Reads the byte the firmware last wrote to port 0x80h. Returns `None` when
+/// the module answers 00h (POST completed normally) or the read fails.
+fn read_post_code(module: &Module) -> Option<u8> {
+    // A couple of samples guards against a transiently changing value while
+    // the firmware is still emitting early POST codes.
+    let first = read_port(module, POST_PORT)?;
+    let second = read_port(module, POST_PORT)?;
+    (first != 0 || second != 0)
+        .then_some(first.max(second))
 }
 
 fn detect() -> Option<Chip> {

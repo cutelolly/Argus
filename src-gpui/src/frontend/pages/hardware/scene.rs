@@ -122,6 +122,7 @@ pub(super) fn readings_from_snapshot(snapshot: &argus_core::Snapshot) -> SceneRe
                 tx: nic.tx,
             })
             .collect(),
+        post_code: hardware.cpu_sensors.as_ref().and_then(|sensors| sensors.post_code),
     }
 }
 
@@ -1752,6 +1753,10 @@ fn paint_deco(
         }
         // Portable shells are painted by `paint_portable_box` on every box.
         PartDeco::Laptop | PartDeco::MacBook | PartDeco::SurfaceBook | PartDeco::Tablet => {}
+        // The debug LED cluster is painted by `paint_debug_leds` in the Part
+        // render pass, which needs the full visuals map to light each lamp
+        // by its subsystem's status.
+        PartDeco::DebugLed => {}
     }
 }
 
@@ -1793,6 +1798,64 @@ fn paint_io_status_indicator(
         palette.ink.opacity(0.9),
         true,
     );
+}
+
+/// Paints the four onboard POST debug LED lamps (CPU / DRAM / BOOT / VGA)
+/// onto the DebugLed part's top face. Each lamp is a small circle lit in the
+/// colour of the subsystem it monitors: green when healthy, amber when the
+/// subsystem is under load, red when it reports a problem, and dim grey when
+/// no data is available. The lamp row sits flush on the PCB top so it reads
+/// as a real Q-LED cluster on the board.
+#[allow(clippy::too_many_arguments)]
+fn paint_debug_leds(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    camera: &Camera,
+    width: f32,
+    height: f32,
+    volume: &Box3,
+    model: &SceneModel,
+    palette: &Palette,
+) {
+    let Some(top) = project_quad(camera, &volume.corners(), width, height) else {
+        return;
+    };
+    // The four lamps left-to-right: CPU, DRAM, BOOT, VGA.
+    let lamp_parts = [
+        PartId::Cpu(0),
+        PartId::Ram(0),
+        PartId::M2(0),
+        PartId::Gpu(0),
+    ];
+    let lamp_us = [0.16_f32, 0.38, 0.62, 0.84];
+    for (&part, u) in lamp_parts.iter().zip(lamp_us.iter()) {
+        let status = model
+            .visuals
+            .get(&part)
+            .map(|visual| visual.status)
+            .unwrap_or(PartStatus::Unknown);
+        let center = bilinear(&top, *u, 0.5);
+        // Lamp body: a dark socket with a status-coloured centre.
+        let socket = regular_polygon(center, 4.2, 16, 0.);
+        fill_polygon(window, origin, &socket, rgb(0x14161a).into());
+        stroke_polygon(window, origin, &socket, 0.7, palette.ink.opacity(0.5), true);
+        let lit = regular_polygon(center, 2.6, 14, 0.);
+        let color = status_tint(status, palette);
+        // Unknown lamps stay dim so an unmonitored subsystem does not look
+        // faulty; healthy lamps glow green, busy lamps accent, warn/fault
+        // glow amber/red through the shared status_tint mapping.
+        let alpha = match status {
+            PartStatus::Unknown => 0.25,
+            PartStatus::Healthy | PartStatus::Busy => 0.95,
+            PartStatus::Warn | PartStatus::Fault => 1.0,
+        };
+        fill_polygon(window, origin, &lit, color.opacity(alpha));
+        if matches!(status, PartStatus::Warn | PartStatus::Fault) {
+            // A faint halo around a problem lamp so it stands out on the PCB.
+            let halo = regular_polygon(center, 5.6, 16, 0.);
+            fill_polygon(window, origin, &halo, color.opacity(0.22));
+        }
+    }
 }
 
 fn project_points(
@@ -3411,6 +3474,22 @@ pub(super) fn paint_scene(
                         palette,
                     );
                 }
+                // Onboard POST debug LED cluster: four round lamps, one per
+                // monitored subsystem (CPU / DRAM / BOOT / VGA). Each lamp
+                // lights in the colour of its subsystem's live status so the
+                // problem range is readable directly on the board.
+                if part == PartId::DebugLed && model.form == DeviceForm::Board {
+                    paint_debug_leds(
+                        window,
+                        origin,
+                        camera,
+                        width,
+                        height,
+                        &volume,
+                        model,
+                        palette,
+                    );
+                }
                 let outline: &[ScreenPoint] = top_quad
                     .as_ref()
                     .map(|quad| quad.as_slice())
@@ -3715,6 +3794,21 @@ pub(super) fn part_readings(
                     .find(|metric| metric.kind == BoardMetricKind::ChipsetCelsius)
             })
             .map(|metric| temperature_text(Some(metric.value))),
+        // The debug LED cluster shows the real POST checkpoint when the
+        // sensor service read one from port 0x80h, plus the subsystem that
+        // checkpoint belongs to. Without a real code it explains the range
+        // each lamp covers.
+        PartId::DebugLed => {
+            let post_code = sensors
+                .and_then(|sensors| sensors.post_code);
+            match post_code {
+                Some(code) => Some(format!(
+                    "POST {code:02X} · {}",
+                    argus_view_logic::hardware_scene::post_code_subsystem(code)
+                )),
+                None => Some(label("hardware.part.debugLedRange")),
+            }
+        }
         _ => None,
     }
 }

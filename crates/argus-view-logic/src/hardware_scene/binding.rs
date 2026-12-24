@@ -117,6 +117,9 @@ pub struct SceneReadings {
     pub disks: Vec<DiskReading>,
     pub gpus: Vec<GpuReading>,
     pub nics: Vec<NicReading>,
+    /// The last POST code read from port 0x80h by the sensor service, when
+    /// the firmware left a non-zero checkpoint there.
+    pub post_code: Option<u8>,
 }
 
 /// Thresholds shared by the scene and the self-check rules.
@@ -366,6 +369,40 @@ pub fn part_visuals(readings: &SceneReadings, parts: &[PartShape]) -> BTreeMap<P
             PartId::Board | PartId::Vrm | PartId::Chipset | PartId::SelfCheck | PartId::Io => {
                 PartVisual::unknown()
             }
+            // The onboard POST debug LED cluster. When the sensor service
+            // reported a real POST checkpoint from port 0x80h, that code is
+            // the firmware's own verdict on which subsystem stalled: map it
+            // onto the matching lamp's fault state. Without a real code, fall
+            // back to the worst live status among the four monitored
+            // subsystems (CPU / DRAM / BOOT / VGA).
+            PartId::DebugLed => {
+                if let Some(code) = readings.post_code {
+                    let status = post_code_status(code);
+                    PartVisual {
+                        status,
+                        ..PartVisual::unknown()
+                    }
+                } else {
+                    let mut status = PartStatus::Unknown;
+                    let cpu = cpu_visual(&readings.cpu).status;
+                    let memory = memory_visual(&readings.memory).status;
+                    let boot = readings
+                        .disks
+                        .first()
+                        .map_or(PartStatus::Unknown, |disk| disk_visual(disk).status);
+                    let gpu = readings
+                        .gpus
+                        .first()
+                        .map_or(PartStatus::Unknown, |gpu| gpu_visual(gpu).status);
+                    for next in [cpu, memory, boot, gpu] {
+                        status = worse(status, next);
+                    }
+                    PartVisual {
+                        status,
+                        ..PartVisual::unknown()
+                    }
+                }
+            }
             // Individual rear-panel ports and on-board pin headers: their
             // visual state comes from live readings when available. Physical
             // sockets without their own readings remain present and healthy.
@@ -392,6 +429,44 @@ pub fn part_visuals(readings: &SceneReadings, parts: &[PartShape]) -> BTreeMap<P
         visuals.insert(part.id, visual);
     }
     visuals
+}
+
+/// Maps a raw POST checkpoint byte read from port 0x80h to the status of the
+/// debug-LED cluster. The standard BIOS checkpoint layout (Phoenix/AWARD/AMI
+/// and ASUS Q-Codes) groups early codes by the subsystem the firmware was
+/// testing when it stalled; any non-zero code is treated as a fault because
+/// a completed POST leaves 00h here. The finer subsystem grouping is used
+/// by the label card to describe the problem range.
+pub fn post_code_status(code: u8) -> PartStatus {
+    if code == 0 {
+        return PartStatus::Healthy;
+    }
+    // 00-0F: debug/PEI init, no specific subsystem fault yet.
+    // 10-2F: host processor (CPU) checkpoint.
+    // 30-4F: memory (DRAM) training and sizing.
+    // 50-6F: boot/device init (storage, PCIe enumeration).
+    // A0-BF: VGA/graphics init.
+    // Everything else is treated as a generic firmware stall.
+    match code {
+        0x00..=0x0f => PartStatus::Warn,
+        0x10..=0x2f | 0xc0..=0xcf => PartStatus::Fault, // CPU
+        0x30..=0x4f | 0xd0..=0xdf => PartStatus::Fault, // DRAM
+        0x50..=0x6f | 0xe0..=0xe7 => PartStatus::Fault, // Boot device
+        0xa0..=0xbf | 0xe8..=0xef => PartStatus::Fault, // VGA
+        _ => PartStatus::Warn,
+    }
+}
+
+/// Which of the four monitored subsystems a POST checkpoint byte refers to,
+/// for the label card's problem-range description.
+pub fn post_code_subsystem(code: u8) -> &'static str {
+    match code {
+        0x10..=0x2f | 0xc0..=0xcf => "CPU",
+        0x30..=0x4f | 0xd0..=0xdf => "DRAM",
+        0x50..=0x6f | 0xe0..=0xe7 => "BOOT",
+        0xa0..=0xbf | 0xe8..=0xef => "VGA",
+        _ => "BIOS",
+    }
 }
 
 /// Overrides visuals with problem/fault results from a self-check report or
@@ -450,6 +525,7 @@ mod tests {
                 rx: 2_000_000,
                 tx: 300_000,
             }],
+            post_code: None,
         }
     }
 

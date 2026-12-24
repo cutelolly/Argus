@@ -92,7 +92,9 @@
     "crystalSound": "Áudio Crystal Sound",
     "auraHeader": "Conector Aura RGB",
     "sataPower": "Fonte SATA",
-    "frontButtons": "Botões da placa"
+    "frontButtons": "Botões da placa",
+    "debugLed": "LEDs de diagnóstico POST",
+    "debugLedRange": "CPU · memória · dispositivo de boot · GPU"
   },
   "state": {
     "unknown": "Desconhecido",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "Cerca de {value} podem ser limpos",
       "appsOk": "{count} programas instalados",
       "appsMany": "{count} programas instalados; considere desinstalar os que não usa"
-    }
+    },
+    "postCode": "Código POST",
+    "powerSource": "Fonte de energia",
+    "powerAc": "Corrente alternada",
+    "powerCharging": "Carregando",
+    "powerBattery": "Bateria",
+    "powerAcFull": "Corrente alternada (cheia)"
   },
   "deviceState": {
     "started": "Funcionando normalmente",

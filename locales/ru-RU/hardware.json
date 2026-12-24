@@ -92,7 +92,9 @@
     "crystalSound": "Аудио Crystal Sound",
     "auraHeader": "Разъем Aura RGB",
     "sataPower": "Питание SATA",
-    "frontButtons": "Кнопки на плате"
+    "frontButtons": "Кнопки на плате",
+    "debugLed": "Индикаторы POST",
+    "debugLedRange": "CPU · память · загрузочное устройство · GPU"
   },
   "state": {
     "unknown": "Неизвестно",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "Можно очистить около {value}",
       "appsOk": "Установлено программ: {count}",
       "appsMany": "Установлено программ: {count}; неиспользуемые можно удалить"
-    }
+    },
+    "postCode": "Код POST",
+    "powerSource": "Источник питания",
+    "powerAc": "Сеть",
+    "powerCharging": "Зарядка",
+    "powerBattery": "Батарея",
+    "powerAcFull": "Сеть (полная)"
   },
   "deviceState": {
     "started": "Работает нормально",

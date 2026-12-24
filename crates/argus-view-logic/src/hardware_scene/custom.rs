@@ -187,7 +187,7 @@ pub fn default_role(id: PartId, empty: bool) -> ColorRole {
         | PartId::AuraHeader(_)
         | PartId::SataPower(_) => ColorRole::Connector,
         PartId::CrystalSound => ColorRole::Metal,
-        PartId::CmosBattery | PartId::FrontButtonCluster => ColorRole::Chip,
+        PartId::CmosBattery | PartId::FrontButtonCluster | PartId::DebugLed => ColorRole::Chip,
     }
 }
 

@@ -80,6 +80,11 @@ pub enum PartId {
     SataPower(u8),
     /// The on-board power / reset / POST-code button cluster near the front.
     FrontButtonCluster,
+    /// The onboard POST debug LED cluster (Q-LED style): four lamps that
+    /// light up to show which subsystem the BIOS is currently initialising
+    /// or which subsystem failed to pass power-on self-test (CPU / DRAM /
+    /// BOOT / VGA).
+    DebugLed,
 }
 
 impl PartId {
@@ -116,6 +121,7 @@ impl PartId {
             PartId::AuraHeader(index) => format!("aura{index}"),
             PartId::SataPower(index) => format!("sata_power{index}"),
             PartId::FrontButtonCluster => "front_buttons".into(),
+            PartId::DebugLed => "debug_led".into(),
         }
     }
 
@@ -158,6 +164,7 @@ impl PartId {
             PartId::AuraHeader(_) => "hardware.part.auraHeader",
             PartId::SataPower(_) => "hardware.part.sataPower",
             PartId::FrontButtonCluster => "hardware.part.frontButtons",
+            PartId::DebugLed => "hardware.part.debugLed",
         }
     }
 
@@ -190,7 +197,7 @@ impl PartId {
             | PartId::FanHeader(_)
             | PartId::SataPower(_) => PartKind::Connector,
             PartId::CmosBattery | PartId::CrystalSound => PartKind::Chip,
-            PartId::AuraHeader(_) | PartId::FrontButtonCluster => PartKind::IoPort,
+            PartId::AuraHeader(_) | PartId::FrontButtonCluster | PartId::DebugLed => PartKind::IoPort,
         }
     }
 }
@@ -272,7 +279,8 @@ impl PartId {
             | PartId::CmosBattery
             | PartId::CrystalSound
             | PartId::AuraHeader(_)
-            | PartId::FrontButtonCluster => PartCategory::Onboard,
+            | PartId::FrontButtonCluster
+            | PartId::DebugLed => PartCategory::Onboard,
         })
     }
 }
@@ -492,6 +500,10 @@ pub enum PartDeco {
     SataPower,
     /// A cluster of on-board power / reset buttons and a POST code display.
     FrontButtonCluster,
+    /// The onboard POST debug LED cluster: four round lamps (CPU / DRAM /
+    /// BOOT / VGA) painted on the PCB top, each lit according to the status
+    /// of the subsystem it monitors.
+    DebugLed,
     /// A vertical DDR5 / DDR4 memory slot: the latch tabs are on both ends.
     RamSlot,
     /// A physical PCIe slot on the PCB: a long metallic channel with a key
@@ -1413,6 +1425,22 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
         empty: false,
     });
 
+    // Onboard POST debug LED cluster (Q-LED style): four round lamps in a
+    // row on the PCB top, just left of the power/reset button cluster. Each
+    // lamp monitors one subsystem (CPU / DRAM / BOOT / VGA) and lights up
+    // according to that subsystem's live status.
+    parts.push(PartShape {
+        id: PartId::DebugLed,
+        role: ColorRole::Chip,
+        boxes: vec![Box3::new(
+            Vec3::new(6.6, 0.10, 10.4),
+            Vec3::new(2.6, 0.20, 0.7),
+        )],
+        anchor: Vec3::new(6.6, 0.85, 10.4),
+        deco: PartDeco::DebugLed,
+        empty: false,
+    });
+
     // Preserve the physical scale of each component while spacing the
     // component centres over the reference board's 305 mm depth.
     for part in &mut parts {
@@ -1963,6 +1991,7 @@ pub fn annotated_parts_for_view(
                     | PartId::Nic(_)
                     | PartId::Chipset
                     | PartId::SelfCheck
+                    | PartId::DebugLed
                     | PartId::Power24Pin
             )
         })

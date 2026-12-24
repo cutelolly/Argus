@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound ses",
     "auraHeader": "Aura RGB konnektörü",
     "sataPower": "SATA güç",
-    "frontButtons": "Üzer panel butonları"
+    "frontButtons": "Üzer panel butonları",
+    "debugLed": "POST hata LED'leri",
+    "debugLedRange": "CPU · bellek · önyükleme cihazı · GPU"
   },
   "state": {
     "unknown": "Bilinmiyor",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "Yaklaşık {value} temizlenebilir",
       "appsOk": "{count} program yüklü",
       "appsMany": "{count} program yüklü; kullanılmayanları kaldırmayı düşünün"
-    }
+    },
+    "postCode": "POST kodu",
+    "powerSource": "Güç kaynağı",
+    "powerAc": "AC gücü",
+    "powerCharging": "Şarj oluyor",
+    "powerBattery": "Pil",
+    "powerAcFull": "AC gücü (dolu)"
   },
   "deviceState": {
     "started": "Normal çalışıyor",

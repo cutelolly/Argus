@@ -92,7 +92,9 @@
     "crystalSound": "Crystal Sound 音频屏蔽盒",
     "auraHeader": "Aura 可寻址 RGB 针脚",
     "sataPower": "SATA 供电针脚",
-    "frontButtons": "板载电源与复位按钮"
+    "frontButtons": "板载电源与复位按钮",
+    "debugLed": "主板故障指示灯",
+    "debugLedRange": "CPU · 内存 · 启动设备 · 显卡"
   },
   "state": {
     "unknown": "未知",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "可清理约 {value}",
       "appsOk": "已安装 {count} 个程序",
       "appsMany": "已安装 {count} 个程序，可考虑卸载不用的项目"
-    }
+    },
+    "postCode": "POST 故障码",
+    "powerSource": "电源状态",
+    "powerAc": "交流电源",
+    "powerCharging": "充电中",
+    "powerBattery": "电池供电",
+    "powerAcFull": "交流电源（已充满）"
   },
   "deviceState": {
     "started": "正常运行",

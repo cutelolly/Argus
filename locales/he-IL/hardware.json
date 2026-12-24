@@ -92,7 +92,9 @@
     "crystalSound": "שמע Crystal Sound",
     "auraHeader": "חיבור Aura RGB",
     "sataPower": "חשמל SATA",
-    "frontButtons": "לחצני לוח"
+    "frontButtons": "לחצני לוח",
+    "debugLed": "נוריות אבחון POST",
+    "debugLedRange": "CPU · זיכרון · התקן אתחול · GPU"
   },
   "state": {
     "unknown": "לא ידוע",
@@ -180,7 +182,13 @@
       "cleanupMinimal": "ניתן לנקות כ-{value}",
       "appsOk": "{count} תוכנות מותקנות",
       "appsMany": "{count} תוכנות מותקנות; כדאי לשקול הסרה של כאלה שאינן בשימוש"
-    }
+    },
+    "postCode": "קוד POST",
+    "powerSource": "מקור מתח",
+    "powerAc": "מתח AC",
+    "powerCharging": "טעינה",
+    "powerBattery": "סוללה",
+    "powerAcFull": "מתח AC (מלא)"
   },
   "deviceState": {
     "started": "פועל כרגיל",

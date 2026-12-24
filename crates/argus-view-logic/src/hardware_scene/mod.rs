@@ -18,7 +18,7 @@ pub use appearance::{
 };
 pub use binding::{
     CpuReading, DiskReading, GpuReading, MemoryReading, NicReading, PartStatus, PartVisual,
-    SceneReadings,
+    SceneReadings, post_code_status, post_code_subsystem,
 };
 pub use board::{
     BoardCounts, Box3, ColorRole, DeviceForm, MAX_CPU_SOCKETS, PartCategory, PartDeco, PartId,
