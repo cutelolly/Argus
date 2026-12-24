@@ -487,6 +487,277 @@ struct PreviousPower {
     battery_rate_mw: Option<i32>,
 }
 
+/// 单个任务曲线分片文件的大小上限（8 MiB）。超过上限时拆成
+/// `task-<任务ID>-0001.json`、`task-<任务ID>-0002.json` 等编号文件。
+const MAX_CURVE_FILE_BYTES: usize = 8 << 20;
+const CURVE_CHUNK_VERSION: u32 = 2;
+/// 退役的旧曲线分片在 `tasks-curves/old` 中保留 7 天后再清理，便于回退恢复。
+const CURVE_OLD_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// 单个任务曲线分片文件：支持任务级样本的多段、以及同一个进程因大小限制
+/// 被拆成的多段，读取时按编号顺序拼接还原。
+///
+/// 分片之间形成哈希链：`prev_hash` 指向前一个分片的 `hash`，`hash` 为本分片
+/// 正文（不含 `hash` 与 `integrity`）的 SHA-256。只有最新编号分片带
+/// `integrity` 签名，签名覆盖自身哈希与前序链头，因此改动任何旧分片都会
+/// 让后续分片哈希对不上并导致最新分片校验失败。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct TaskCurveChunk {
+    version: u32,
+    task_id: u64,
+    chunk_index: u32,
+    prev_hash: String,
+    hash: String,
+    integrity: Option<IntegrityBlock>,
+    sample_runs: Vec<Vec<TaskResourceSample>>,
+    process_runs: Vec<TaskCurveProcessRun>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct TaskCurveProcessRun {
+    pid: u32,
+    create_time: i64,
+    samples: Vec<TaskResourceSample>,
+}
+
+/// 写入前用引用视图序列化分片正文。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CurveChunkBodyRef<'a> {
+    version: u32,
+    task_id: u64,
+    chunk_index: u32,
+    prev_hash: &'a str,
+    sample_runs: &'a [&'a [TaskResourceSample]],
+    process_runs: &'a [SeriesRunRef<'a>],
+}
+
+/// 写入分片文件时使用的引用视图，避免为序列化再复制整份曲线数据。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CurveChunkFileRef<'a> {
+    version: u32,
+    task_id: u64,
+    chunk_index: u32,
+    prev_hash: &'a str,
+    hash: &'a str,
+    integrity: Option<&'a IntegrityBlock>,
+    sample_runs: &'a [&'a [TaskResourceSample]],
+    process_runs: &'a [SeriesRunRef<'a>],
+}
+
+/// 读取校验时用已解析分片序列化正文，字段结构与写入时完全一致。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CurveChunkBodyLoaded<'a> {
+    version: u32,
+    task_id: u64,
+    chunk_index: u32,
+    prev_hash: &'a str,
+    sample_runs: &'a [Vec<TaskResourceSample>],
+    process_runs: &'a [TaskCurveProcessRun],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeriesRunRef<'a> {
+    pid: u32,
+    create_time: i64,
+    samples: &'a [TaskResourceSample],
+}
+
+/// 用来判断某任务的曲线自上次保存后是否发生变化。
+type CurveSignature = (usize, Option<i64>, Vec<(u32, i64, usize, Option<i64>)>);
+type ChunkSignature = (Vec<(usize, Option<i64>)>, Vec<(u32, i64, usize, Option<i64>)>);
+
+#[derive(Clone, PartialEq)]
+struct SavedChunkState {
+    signature: ChunkSignature,
+    hash: String,
+    prev_hash: String,
+    signed: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct SavedCurveState {
+    overall: CurveSignature,
+    chunks: Vec<SavedChunkState>,
+}
+
+fn curve_chunk_body_from_plan(
+    plan: &CurvePlan<'_>,
+    task_id: u64,
+    chunk_index: u32,
+    prev_hash: &str,
+) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(&CurveChunkBodyRef {
+        version: CURVE_CHUNK_VERSION,
+        task_id,
+        chunk_index,
+        prev_hash,
+        sample_runs: &plan.sample_runs,
+        process_runs: &plan.process_runs,
+    })
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn curve_chunk_body_loaded(chunk: &TaskCurveChunk) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(&CurveChunkBodyLoaded {
+        version: chunk.version,
+        task_id: chunk.task_id,
+        chunk_index: chunk.chunk_index,
+        prev_hash: &chunk.prev_hash,
+        sample_runs: &chunk.sample_runs,
+        process_runs: &chunk.process_runs,
+    })
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[derive(Default)]
+struct CurvePlan<'a> {
+    sample_runs: Vec<&'a [TaskResourceSample]>,
+    process_runs: Vec<SeriesRunRef<'a>>,
+}
+
+impl CurvePlan<'_> {
+    fn is_empty(&self) -> bool {
+        self.sample_runs.is_empty() && self.process_runs.is_empty()
+    }
+
+    fn signature(&self) -> ChunkSignature {
+        (
+            self.sample_runs
+                .iter()
+                .map(|run| (run.len(), run.last().map(|sample| sample.at)))
+                .collect(),
+            self.process_runs
+                .iter()
+                .map(|run| {
+                    (
+                        run.pid,
+                        run.create_time,
+                        run.samples.len(),
+                        run.samples.last().map(|sample| sample.at),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+fn curve_signature(
+    samples: &[TaskResourceSample],
+    process_samples: &[TaskProcessSeries],
+) -> CurveSignature {
+    (
+        samples.len(),
+        samples.last().map(|sample| sample.at),
+        process_samples
+            .iter()
+            .map(|series| {
+                (
+                    series.pid,
+                    series.create_time,
+                    series.samples.len(),
+                    series.samples.last().map(|sample| sample.at),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn curve_file_name(task_id: u64, chunk_index: usize) -> String {
+    format!("task-{task_id}-{:04}.json", chunk_index + 1)
+}
+
+/// 任务曲线目录：与任务文件同级的 `tasks-curves`。
+fn curves_dir_for(task_path: &Path) -> PathBuf {
+    task_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("tasks-curves")
+}
+
+struct SamplePiece<'a> {
+    pid: Option<(u32, i64)>,
+    samples: &'a [TaskResourceSample],
+    bytes: usize,
+}
+
+/// 把一段样本加入片段列表；单段序列化后超过分片预算时对半拆开。
+fn enqueue_sample_pieces<'a>(
+    out: &mut Vec<SamplePiece<'a>>,
+    pid: Option<(u32, i64)>,
+    samples: &'a [TaskResourceSample],
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let bytes = match pid {
+        None => serde_json::to_vec(samples).map(|bytes| bytes.len()),
+        Some((pid, create_time)) => serde_json::to_vec(&SeriesRunRef {
+            pid,
+            create_time,
+            samples,
+        })
+        .map(|bytes| bytes.len()),
+    }
+    .unwrap_or(usize::MAX);
+    let budget = MAX_CURVE_FILE_BYTES.saturating_sub(5120);
+    if bytes.saturating_add(512) <= budget || samples.len() <= 1 {
+        out.push(SamplePiece {
+            pid,
+            samples,
+            bytes,
+        });
+    } else {
+        let mid = samples.len() / 2;
+        enqueue_sample_pieces(out, pid, &samples[..mid]);
+        enqueue_sample_pieces(out, pid, &samples[mid..]);
+    }
+}
+
+/// 按单文件大小上限把任务曲线拆成按编号排列的分片。
+fn build_curve_chunks<'a>(
+    samples: &'a [TaskResourceSample],
+    process_samples: &'a [TaskProcessSeries],
+) -> Vec<CurvePlan<'a>> {
+    let mut pieces = Vec::new();
+    enqueue_sample_pieces(&mut pieces, None, samples);
+    for series in process_samples {
+        enqueue_sample_pieces(
+            &mut pieces,
+            Some((series.pid, series.create_time)),
+            &series.samples,
+        );
+    }
+    let mut chunks = Vec::new();
+    let mut current = CurvePlan::default();
+    let mut used = 4096usize;
+    let limit = MAX_CURVE_FILE_BYTES.saturating_sub(4096);
+    for piece in pieces {
+        if !current.is_empty() && used.saturating_add(piece.bytes).saturating_add(32) > limit {
+            chunks.push(std::mem::take(&mut current));
+            used = 4096;
+        }
+        match piece.pid {
+            None => current.sample_runs.push(piece.samples),
+            Some((pid, create_time)) => current.process_runs.push(SeriesRunRef {
+                pid,
+                create_time,
+                samples: piece.samples,
+            }),
+        }
+        used = used.saturating_add(piece.bytes).saturating_add(32);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
 /// The mutable recorder is shared by the sampler and host command handlers.
 /// All persistence is best effort on the sampling path; explicit commands
 /// receive the write error instead of silently claiming success.
@@ -498,6 +769,8 @@ pub struct TaskTimeline {
     last_sample_ms: Option<i64>,
     dirty: bool,
     last_periodic_save: Instant,
+    /// 已写入磁盘的任务曲线分片签名，用于跳过未变化的曲线文件。
+    saved_curves: HashMap<u64, SavedCurveState>,
     gap_before_next_sample: bool,
     /// Latest values shown by the page; not persisted.
     latest_power: PowerStatus,
@@ -531,6 +804,7 @@ impl Default for TaskTimeline {
             dirty: false,
             gap_before_next_sample: false,
             last_periodic_save: Instant::now(),
+            saved_curves: HashMap::new(),
             latest_power: PowerStatus::default(),
             automatic_missing_since: HashMap::new(),
             vendor_ips: domain_ai::VendorIpMap::new(),
@@ -648,6 +922,7 @@ impl TaskTimeline {
                         .max(store.next_id);
                     timeline.store = store;
                     timeline.prune_completed(now_ms());
+                    timeline.attach_task_curves(&path);
                 }
                 Ok(_) => {
                     timeline.preserve_corrupt(&path, "unsupported version");
@@ -682,6 +957,179 @@ impl TaskTimeline {
 
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         self.path = path;
+        self.saved_curves.clear();
+    }
+
+    /// 按编号顺序读取任务曲线分片并拼接还原。旧版本写在 tasks.json 里的
+    /// 内嵌曲线保持不动，下次保存时迁移到编号分片文件。
+    fn attach_task_curves(&mut self, path: &Path) {
+        let dir = curves_dir_for(path);
+        let mut loaded_states = Vec::new();
+        for task in &mut self.store.tasks {
+            if !task.samples.is_empty() || !task.process_samples.is_empty() {
+                continue;
+            }
+            let prefix = format!("task-{}-", task.id);
+            let mut files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if let Some(number) = name
+                        .strip_prefix(&prefix)
+                        .and_then(|rest| rest.strip_suffix(".json"))
+                        .and_then(|rest| rest.parse::<u32>().ok())
+                    {
+                        files.push((number, entry.path()));
+                    }
+                }
+            }
+            if files.is_empty() {
+                continue;
+            }
+            files.sort_by_key(|(number, _)| *number);
+            let mut verified_chunks = Vec::new();
+            let mut chunk_states = Vec::new();
+            let mut chain_error: Option<String> = None;
+            let mut expected_prev = "0".repeat(64);
+            for (position, (number, file)) in files.iter().enumerate() {
+                let expected_index = (position + 1) as u32;
+                if *number != expected_index {
+                    chain_error = Some(format!(
+                        "分片编号不连续：期望 {}，实际 {}",
+                        expected_index, number
+                    ));
+                    break;
+                }
+                let bytes = match std::fs::read(file) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        chain_error = Some(format!("读取失败 {}：{error}", file.display()));
+                        break;
+                    }
+                };
+                let chunk = match serde_json::from_slice::<TaskCurveChunk>(&bytes) {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        chain_error = Some(format!("解析失败 {}：{error}", file.display()));
+                        break;
+                    }
+                };
+                if chunk.version != CURVE_CHUNK_VERSION
+                    || chunk.task_id != task.id
+                    || chunk.chunk_index != expected_index
+                {
+                    chain_error = Some(format!("分片头信息不匹配：{}", file.display()));
+                    break;
+                }
+                let body = match curve_chunk_body_loaded(&chunk) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        chain_error = Some(format!("正文序列化失败 {}：{error}", file.display()));
+                        break;
+                    }
+                };
+                let computed = integrity::hash_bytes(&body);
+                if chunk.hash != computed || chunk.prev_hash != expected_prev {
+                    chain_error = Some(format!("哈希链不匹配：{}", file.display()));
+                    break;
+                }
+                let is_last = position + 1 == files.len();
+                if is_last {
+                    match &chunk.integrity {
+                        Some(block) => {
+                            if block.prev_hash != chunk.prev_hash
+                                || block.hash != chunk.hash
+                                || integrity::verify(block, &body) != IntegrityStatus::Valid
+                            {
+                                chain_error =
+                                    Some(format!("最新分片签名校验失败：{}", file.display()));
+                                break;
+                            }
+                        }
+                        None => {
+                            // 兼容密钥暂不可用时写出的未签名分片：哈希链仍然校验，
+                            // 但记录告警。
+                            argus_core::diagnostics::warn(
+                                "task timeline",
+                                format!(
+                                    "task {} 最新曲线分片缺少签名：{}",
+                                    task.id,
+                                    file.display()
+                                ),
+                            );
+                        }
+                    }
+                }
+                let signature: ChunkSignature = (
+                    chunk
+                        .sample_runs
+                        .iter()
+                        .map(|run| (run.len(), run.last().map(|sample| sample.at)))
+                        .collect(),
+                    chunk
+                        .process_runs
+                        .iter()
+                        .map(|run| {
+                            (
+                                run.pid,
+                                run.create_time,
+                                run.samples.len(),
+                                run.samples.last().map(|sample| sample.at),
+                            )
+                        })
+                        .collect(),
+                );
+                chunk_states.push(SavedChunkState {
+                    signature,
+                    hash: computed.clone(),
+                    prev_hash: chunk.prev_hash.clone(),
+                    signed: chunk.integrity.is_some(),
+                });
+                expected_prev = computed;
+                verified_chunks.push(chunk);
+            }
+            if let Some(reason) = chain_error {
+                argus_core::diagnostics::warn(
+                    "task timeline",
+                    format!("task {} 曲线分片校验失败，已忽略：{reason}", task.id),
+                );
+                continue;
+            }
+            if verified_chunks.is_empty() {
+                continue;
+            }
+            let mut series_index: HashMap<(u32, i64), usize> = HashMap::new();
+            for chunk in verified_chunks {
+                for run in chunk.sample_runs {
+                    task.samples.extend(run);
+                }
+                for run in chunk.process_runs {
+                    let key = (run.pid, run.create_time);
+                    if let Some(&index) = series_index.get(&key) {
+                        task.process_samples[index].samples.extend(run.samples);
+                    } else {
+                        series_index.insert(key, task.process_samples.len());
+                        task.process_samples.push(TaskProcessSeries {
+                            pid: run.pid,
+                            create_time: run.create_time,
+                            samples: run.samples,
+                        });
+                    }
+                }
+            }
+            let overall = curve_signature(&task.samples, &task.process_samples);
+            loaded_states.push((
+                task.id,
+                SavedCurveState {
+                    overall,
+                    chunks: chunk_states,
+                },
+            ));
+        }
+        for (id, state) in loaded_states {
+            self.saved_curves.insert(id, state);
+        }
     }
 
     pub fn automatic_recording_enabled(&self) -> bool {
@@ -1818,14 +2266,14 @@ impl TaskTimeline {
         }
     }
 
-    /// Serializes and atomically replaces the task file, then signs it.
+    /// 序列化并原子替换任务主文件，再写入签名。
     ///
-    /// The integrity block is computed over the store *with the block field
-    /// blank*, so it never signs itself. The previous block's hash becomes
-    /// the new block's `prevHash`, forming the chain. After the main file is
-    /// replaced, the previous main file is copied to `<name>.bak` so a
-    /// truncated write can be recovered. Explicit UI commands translate the
-    /// I/O error instead of reporting success without saving.
+    /// 主文件只包含任务元数据；各任务的资源曲线单独写到
+    /// `tasks-curves/task-<id>.json`，所以每 15 秒保存时只重写发生变化
+    /// 的曲线文件，不再反复重写整份大文件。
+    ///
+    /// 签名块按“曲线为空的主文件”计算，旧版把曲线内嵌在 JSON 里的文件
+    /// 会在下次保存时迁移到独立文件。
     pub fn save_now(&mut self) -> io::Result<()> {
         let Some(path) = self.path.clone() else {
             return Ok(());
@@ -1835,8 +2283,52 @@ impl TaskTimeline {
         }
         self.store.version = TASK_STORE_VERSION;
 
-        // Chain head: the hash we are linking against. Reuse the on-disk
-        // block's hash when present, else start a fresh all-zero chain.
+        // 先把曲线数据从主存储取出，主文件只序列化任务元数据与签名。
+        let mut curves: Vec<(
+            u64,
+            Vec<TaskResourceSample>,
+            Vec<TaskProcessSeries>,
+            CurveSignature,
+        )> = Vec::with_capacity(self.store.tasks.len());
+        for task in &mut self.store.tasks {
+            let samples = std::mem::take(&mut task.samples);
+            let process_samples = std::mem::take(&mut task.process_samples);
+            let signature = curve_signature(&samples, &process_samples);
+            curves.push((task.id, samples, process_samples, signature));
+        }
+
+        // 先写曲线分片，全部成功后再替换 tasks.json 主文件，避免主文件
+        // 已经指向新状态而曲线尚未写完。
+        let curves_result = self.write_curves(&path, &curves);
+        let metadata_result = if curves_result.is_ok() {
+            self.write_metadata(&path)
+        } else {
+            Ok(())
+        };
+
+        // 无论写入成功与否，都把曲线放回内存，避免界面丢失数据。
+        for ((_, samples, process_samples, _), task) in
+            curves.into_iter().zip(self.store.tasks.iter_mut())
+        {
+            task.samples = samples;
+            task.process_samples = process_samples;
+        }
+
+        let live_files = curves_result?;
+        metadata_result?;
+        if let Err(error) = self.retire_stale_curve_files(&path, &live_files) {
+            argus_core::diagnostics::warn(
+                "task timeline",
+                format!("旧曲线分片归档失败: {error}"),
+            );
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// 写入任务元数据主文件（序列化、签名、备份、原子改名）。
+    fn write_metadata(&mut self, path: &Path) -> io::Result<()> {
+        // 链头：有旧签名块就接在它后面，否则从全零哈希开始。
         let prev_hash = self
             .store
             .integrity
@@ -1844,14 +2336,14 @@ impl TaskTimeline {
             .map(|block| block.hash.clone())
             .unwrap_or_else(|| "0".repeat(64));
 
-        // Serialize with the block blank to get the bytes being signed.
+        // 先把签名块清空再序列化，得到被签名的字节。
         let prior_block = self.store.integrity.take();
         let unsigned = serde_json::to_vec_pretty(&self.store)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        // Sign. If the key cannot be loaded, we still write the data (a
-        // usage record must not be lost because DPAPI failed), but we log it.
-        let key_path = key_path_for(&path);
+        // 签名。读取密钥失败时仍然写出数据（不能因为 DPAPI 故障丢记录），
+        // 但会记录一条警告。
+        let key_path = key_path_for(path);
         match integrity::signing_key(&key_path) {
             Ok(key) => {
                 let block = integrity::seal(&unsigned, &prev_hash, now_ms(), &key);
@@ -1869,18 +2361,193 @@ impl TaskTimeline {
         let bytes = serde_json::to_vec_pretty(&self.store)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-        // Back up the *current* main file before replacing it, so the backup
-        // always reflects the last known-good state (the rollback target).
-        let backup = backup_path_for(&path);
-        let had_main = path.exists();
-        if had_main {
-            let _ = std::fs::copy(&path, &backup);
+        // 替换主文件之前，把当前主文件备份到 <name>.bak，作为回滚目标。
+        let backup = backup_path_for(path);
+        if path.exists() {
+            let _ = std::fs::copy(path, &backup);
         }
 
         let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&temporary, &bytes)?;
-        std::fs::rename(&temporary, &path)?;
-        self.dirty = false;
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// 只写曲线发生变化的编号分片，返回当前应保留的分片文件名集合。
+    /// 旧分片清理推迟到元数据写入成功之后执行。
+    fn write_curves(
+        &mut self,
+        path: &Path,
+        curves: &[(
+            u64,
+            Vec<TaskResourceSample>,
+            Vec<TaskProcessSeries>,
+            CurveSignature,
+        )],
+    ) -> io::Result<HashSet<String>> {
+        let dir = curves_dir_for(path);
+        std::fs::create_dir_all(&dir)?;
+        let key_path = key_path_for(path);
+        let signing_key = match integrity::signing_key(&key_path) {
+            Ok(key) => Some(key),
+            Err(error) => {
+                argus_core::diagnostics::warn(
+                    "task timeline",
+                    format!("曲线分片签名密钥不可用，暂按未签名写入：{error}"),
+                );
+                None
+            }
+        };
+        let mut live_files: HashSet<String> = HashSet::new();
+        let mut live_ids = HashSet::new();
+        for (id, samples, process_samples, overall) in curves {
+            live_ids.insert(*id);
+            let saved = self.saved_curves.get(id).cloned();
+            if let Some(saved) = saved.as_ref() {
+                if &saved.overall == overall {
+                    for index in 0..saved.chunks.len() {
+                        let file_name = curve_file_name(*id, index);
+                        if dir.join(&file_name).exists() {
+                            live_files.insert(file_name);
+                        }
+                    }
+                    continue;
+                }
+            }
+            let plans = build_curve_chunks(samples, process_samples);
+            let previous_chunks = saved
+                .as_ref()
+                .map(|state| state.chunks.as_slice())
+                .unwrap_or(&[]);
+            let mut chunk_states = Vec::with_capacity(plans.len());
+            let mut prev_hash = "0".repeat(64);
+            for (index, plan) in plans.iter().enumerate() {
+                let signature = plan.signature();
+                let is_last = index + 1 == plans.len();
+                let file_name = curve_file_name(*id, index);
+                let curve_path = dir.join(&file_name);
+                live_files.insert(file_name);
+                let reusable = previous_chunks.get(index).is_some_and(|previous| {
+                    previous.signature == signature
+                        && previous.prev_hash == prev_hash
+                        && previous.signed == is_last
+                        && curve_path.exists()
+                });
+                if reusable {
+                    let previous = previous_chunks[index].clone();
+                    prev_hash = previous.hash.clone();
+                    chunk_states.push(previous);
+                    continue;
+                }
+                let current_prev = prev_hash.clone();
+                let body =
+                    curve_chunk_body_from_plan(plan, *id, (index + 1) as u32, &current_prev)?;
+                let hash = integrity::hash_bytes(&body);
+                let integrity_block = if is_last {
+                    signing_key
+                        .as_ref()
+                        .map(|key| integrity::seal(&body, &current_prev, now_ms(), key))
+                } else {
+                    None
+                };
+                let file_ref = CurveChunkFileRef {
+                    version: CURVE_CHUNK_VERSION,
+                    task_id: *id,
+                    chunk_index: (index + 1) as u32,
+                    prev_hash: &current_prev,
+                    hash: &hash,
+                    integrity: integrity_block.as_ref(),
+                    sample_runs: &plan.sample_runs,
+                    process_runs: &plan.process_runs,
+                };
+                let bytes = serde_json::to_vec(&file_ref)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                if bytes.len() > MAX_CURVE_FILE_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("任务曲线分片超过大小上限：{} 字节", bytes.len()),
+                    ));
+                }
+                let temporary =
+                    curve_path.with_extension(format!("tmp-{}", std::process::id()));
+                std::fs::write(&temporary, &bytes)?;
+                std::fs::rename(&temporary, &curve_path)?;
+                let signed = integrity_block.is_some();
+                prev_hash = hash.clone();
+                chunk_states.push(SavedChunkState {
+                    signature,
+                    hash,
+                    prev_hash: current_prev,
+                    signed,
+                });
+            }
+            self.saved_curves.insert(
+                *id,
+                SavedCurveState {
+                    overall: overall.clone(),
+                    chunks: chunk_states,
+                },
+            );
+        }
+        self.saved_curves.retain(|id, _| live_ids.contains(id));
+        Ok(live_files)
+    }
+
+    /// 把不再使用的旧曲线分片移入 `tasks-curves/old` 保留 7 天，再延迟清理；
+    /// 避免元数据回退或人工恢复时旧分片已经被立即删除。
+    fn retire_stale_curve_files(
+        &self,
+        path: &Path,
+        live_files: &HashSet<String>,
+    ) -> io::Result<()> {
+        let dir = curves_dir_for(path);
+        let old_dir = dir.join("old");
+        let now = now_ms();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy().to_string();
+                if !name.starts_with("task-") || live_files.contains(&name) {
+                    continue;
+                }
+                if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                if name.contains("tmp-") {
+                    let _ = std::fs::remove_file(entry.path());
+                    continue;
+                }
+                std::fs::create_dir_all(&old_dir)?;
+                let target = old_dir.join(&name);
+                if target.exists() {
+                    let _ = std::fs::remove_file(&target);
+                }
+                if std::fs::rename(entry.path(), &target).is_err()
+                    && std::fs::copy(entry.path(), &target).is_ok()
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        if old_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(&old_dir) {
+                for entry in entries.flatten() {
+                    let expired = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| {
+                            now.saturating_sub(duration.as_millis() as i64)
+                                > CURVE_OLD_RETENTION_MS
+                        })
+                        .unwrap_or(false);
+                    if expired {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
