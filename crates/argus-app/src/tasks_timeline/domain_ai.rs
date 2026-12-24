@@ -1,0 +1,133 @@
+//! 从网络连接域名识别 AI 服务。
+//!
+//! 纯用户态无法读取 TLS SNI 或 DNS 查询内容，因此采用"正向域名 → IP 白名单"策略：
+//! 维护一份主流 AI 服务厂商的域名表，运行时定期解析成 IP 集合缓存。
+//! 采集到的 TCP 连接里，若远程 IP 命中某个厂商的 IP 集合，则把该连接的
+//! 拥有进程归因到对应厂商的 AI 任务，再沿父子进程树找到主客户端。
+//!
+//! 隐私红线：域名表与 IP 集合可缓存，但连接 IP 不写入诊断日志。
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+
+/// 主流 AI 服务厂商域名表。键为厂商展示名，值为该厂商的若干域名。
+/// 子域名自动覆盖（`chatgpt.com` 同时匹配 `api.chatgpt.com`）。
+pub const AI_VENDOR_DOMAINS: &[(&str, &[&str])] = &[
+    ("OpenAI", &["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"]),
+    ("Anthropic", &["claude.ai", "anthropic.com", "claudeusercontent.com"]),
+    ("Google Gemini", &["gemini.google.com", "generativelanguage.googleapis.com", "deepmind.com"]),
+    ("DeepSeek", &["chat.deepseek.com", "api.deepseek.com"]),
+    ("Doubao", &["doubao.com", "volcengine.com", "ark.cn-beijing.volces.com"]),
+    ("Qwen", &["tongyi.aliyun.com", "dashscope.aliyuncs.com", "qwen.ai"]),
+    ("Kimi", &["kimi.moonshot.cn", "platform.moonshot.cn", "moonshot.cn"]),
+    ("Zhipu", &["chatglm.cn", "zhipuai.cn", "bigmodel.cn"]),
+    ("Baidu", &["yiyan.baidu.com", "qianfan.baidubce.com"]),
+    ("Tencent Yuanbao", &["yuanbao.tencent.com", "hunyuan.tencent.com"]),
+    ("Mistral", &["mistral.ai", "api.mistral.ai"]),
+    ("Perplexity", &["perplexity.ai", "api.perplexity.ai"]),
+    ("xAI", &["x.ai", "grok.com", "api.x.ai"]),
+    ("Cohere", &["cohere.com", "api.cohere.com"]),
+    ("Groq", &["groq.com", "api.groq.com"]),
+];
+
+/// 判断某域名是否属于某个 AI 厂商（按后缀匹配子域名）。
+/// 返回命中的厂商展示名，未命中返回 None。
+pub fn vendor_for_domain(domain: &str) -> Option<&'static str> {
+    let domain = domain.trim().to_ascii_lowercase();
+    if domain.is_empty() {
+        return None;
+    }
+    for &(vendor, domains) in AI_VENDOR_DOMAINS {
+        for &base in domains {
+            let base = base.to_ascii_lowercase();
+            if domain == base || domain.ends_with(&format!(".{base}")) {
+                return Some(vendor);
+            }
+        }
+    }
+    None
+}
+
+/// 把解析得到的域名集合与厂商表匹配，返回命中的厂商名集合。
+pub fn vendors_for_resolved<'a>(domains: impl IntoIterator<Item = &'a str>) -> HashSet<&'static str> {
+    let mut out = HashSet::new();
+    for d in domains {
+        if let Some(vendor) = vendor_for_domain(d) {
+            out.insert(vendor);
+        }
+    }
+    out
+}
+
+/// 一个厂商的 IP 集合缓存。由解析层定时刷新。
+#[derive(Default, Clone)]
+pub struct VendorIpMap {
+    /// 远程 IP → 命中的厂商展示名。
+    ips: HashMap<IpAddr, &'static str>,
+}
+
+impl VendorIpMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 用一次"域名 → 解析 IP"的映射重建缓存。
+    /// `resolved` 形如 `("chatgpt.com", [Ipv4, ...])`。
+    pub fn rebuild(&mut self, resolved: &[(&str, Vec<IpAddr>)]) {
+        self.ips.clear();
+        for (domain, addrs) in resolved {
+            let Some(vendor) = vendor_for_domain(domain) else {
+                continue;
+            };
+            for addr in addrs {
+                self.ips.insert(*addr, vendor);
+            }
+        }
+    }
+
+    /// 查询某连接的远程 IP 命中哪个厂商。
+    pub fn vendor_for_ip(&self, ip: &IpAddr) -> Option<&'static str> {
+        self.ips.get(ip).copied()
+    }
+
+    /// 缓存是否为空（空表示尚未解析过）。
+    pub fn is_empty(&self) -> bool {
+        self.ips.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ips.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_vendor_by_exact_and_subdomain() {
+        assert_eq!(vendor_for_domain("chatgpt.com"), Some("OpenAI"));
+        assert_eq!(vendor_for_domain("api.chatgpt.com"), Some("OpenAI"));
+        assert_eq!(vendor_for_domain("api.deepseek.com"), Some("DeepSeek"));
+        assert_eq!(vendor_for_domain("tongyi.aliyun.com"), Some("Qwen"));
+    }
+
+    #[test]
+    fn ignores_unrelated_domains() {
+        assert_eq!(vendor_for_domain("example.com"), None);
+        assert_eq!(vendor_for_domain("notopenai.com"), None);
+        assert_eq!(vendor_for_domain(""), None);
+    }
+
+    #[test]
+    fn ip_map_attributed_by_resolved_vendor() {
+        let ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let other: IpAddr = "93.184.216.34".parse().unwrap();
+        let mut map = VendorIpMap::new();
+        map.rebuild(&[("chatgpt.com", vec![ip]), ("example.com", vec![other])]);
+        assert_eq!(map.vendor_for_ip(&ip), Some("OpenAI"));
+        // example.com 不在厂商表，其 IP 不应被归因
+        assert_eq!(map.vendor_for_ip(&other), None);
+        assert!(!map.is_empty());
+    }
+}

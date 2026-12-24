@@ -23,9 +23,11 @@ use argus_core::Snapshot;
 use serde::{Deserialize, Serialize};
 
 mod detect;
+mod domain_ai;
 mod integrity;
 
 pub use detect::recognized_programs;
+pub use domain_ai::{vendor_for_domain, VendorIpMap};
 
 use integrity::{IntegrityBlock, IntegrityStatus};
 
