@@ -642,7 +642,7 @@ impl Desktop {
             (None, None) => hatch_json(None),
         };
         let slots = Desktop::overall_slot_count_for(self.recorded_days());
-        let anchor = overview.map_or(0, Desktop::live_anchor);
+        let anchor = overview.map_or(0, |overview| Desktop::live_anchor(overview));
         let picker_start = self.tasks.overall_picker_start;
         let picker_end = self.tasks.overall_picker_end;
         let picker_preview_start =

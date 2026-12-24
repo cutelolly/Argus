@@ -1286,26 +1286,26 @@ impl TaskTimeline {
         self.latest_power.clone()
     }
 
+    fn in_range(
+        samples: &[TaskResourceSample],
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Vec<TaskResourceSample> {
+        samples
+            .iter()
+            .filter(|sample| sample.at >= start_ms && sample.at <= end_ms)
+            .cloned()
+            .collect()
+    }
+
     /// 返回 `at` 落在该闭区间内的已保留数据点。两个映射中都会省略在区间内
     /// 没有任何点的任务。
     pub fn series(&self, start_ms: i64, end_ms: i64) -> TaskSeriesView {
-        fn in_range(
-            samples: &[TaskResourceSample],
-            start_ms: i64,
-            end_ms: i64,
-        ) -> Vec<TaskResourceSample> {
-            samples
-                .iter()
-                .filter(|sample| sample.at >= start_ms && sample.at <= end_ms)
-                .cloned()
-                .collect()
-        }
-
-        let machine = in_range(&self.store.machine_samples, start_ms, end_ms);
+        let machine = Self::in_range(&self.store.machine_samples, start_ms, end_ms);
         let mut tasks = HashMap::new();
         let mut processes = HashMap::new();
         for task in &self.store.tasks {
-            let points = in_range(&task.samples, start_ms, end_ms);
+            let points = Self::in_range(&task.samples, start_ms, end_ms);
             if !points.is_empty() {
                 tasks.insert(task.id, points);
             }
@@ -1313,7 +1313,53 @@ impl TaskTimeline {
                 .process_samples
                 .iter()
                 .filter_map(|process| {
-                    let points = in_range(&process.samples, start_ms, end_ms);
+                    let points = Self::in_range(&process.samples, start_ms, end_ms);
+                    (!points.is_empty()).then_some(TaskProcessSeries {
+                        pid: process.pid,
+                        create_time: process.create_time,
+                        samples: points,
+                    })
+                })
+                .collect();
+            if !process_points.is_empty() {
+                processes.insert(task.id, process_points);
+            }
+        }
+        TaskSeriesView {
+            machine,
+            tasks,
+            processes,
+        }
+    }
+
+    /// 界面取数用的精简版本：带机器与各任务级曲线，进程曲线只带指定的那一个。
+    /// 任务记录里进程数量很多，全部进程曲线一起复制会出现明显卡顿。
+    pub fn series_focused(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        process: Option<(u64, u32, i64)>,
+    ) -> TaskSeriesView {
+        let machine = Self::in_range(&self.store.machine_samples, start_ms, end_ms);
+        let mut tasks = HashMap::new();
+        let mut processes = HashMap::new();
+        for task in &self.store.tasks {
+            let points = Self::in_range(&task.samples, start_ms, end_ms);
+            if !points.is_empty() {
+                tasks.insert(task.id, points);
+            }
+            let Some((task_id, pid, create_time)) = process else {
+                continue;
+            };
+            if task.id != task_id {
+                continue;
+            }
+            let process_points: Vec<TaskProcessSeries> = task
+                .process_samples
+                .iter()
+                .filter(|process| process.pid == pid && process.create_time == create_time)
+                .filter_map(|process| {
+                    let points = Self::in_range(&process.samples, start_ms, end_ms);
                     (!points.is_empty()).then_some(TaskProcessSeries {
                         pid: process.pid,
                         create_time: process.create_time,
@@ -3461,6 +3507,56 @@ mod tests {
         assert_eq!(window.processes[&id][0].samples.len(), 1);
         assert_eq!(window.processes[&id][0].samples[0].at, 2000);
         assert!(timeline.series(1500, 1999).tasks.is_empty());
+    }
+
+    #[test]
+    fn focused_task_series_keeps_task_curves_and_only_the_named_process() {
+        let mut timeline = TaskTimeline::default();
+        let first = ProcessInstance::new(100, 1000).unwrap();
+        let second = ProcessInstance::new(200, 1000).unwrap();
+        let id = timeline.start(
+            None,
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![first, second],
+            0,
+        );
+        timeline.observe(&snapshot(
+            1000,
+            vec![row(100, 10, 1000, 0), row(200, 10, 1000, 0)],
+            40.0,
+        ));
+        timeline.observe(&snapshot(
+            2000,
+            vec![row(100, 10, 1000, 1000), row(200, 10, 1000, 1000)],
+            60.0,
+        ));
+        let all = timeline.series(i64::MIN, i64::MAX);
+        assert_eq!(all.processes[&id].len(), 2);
+
+        let focused = timeline.series_focused(i64::MIN, i64::MAX, Some((id, 200, 1000)));
+        assert_eq!(focused.machine.len(), all.machine.len());
+        assert_eq!(focused.tasks[&id].len(), all.tasks[&id].len());
+        assert_eq!(focused.processes[&id].len(), 1);
+        assert_eq!(focused.processes[&id][0].pid, 200);
+        let expected = all.processes[&id]
+            .iter()
+            .find(|process| process.pid == 200)
+            .expect("pid 200 的曲线");
+        assert_eq!(
+            focused.processes[&id][0].samples.len(),
+            expected.samples.len()
+        );
+
+        let tasks_only = timeline.series_focused(i64::MIN, i64::MAX, None);
+        assert_eq!(tasks_only.machine.len(), all.machine.len());
+        assert_eq!(tasks_only.tasks[&id].len(), all.tasks[&id].len());
+        assert!(tasks_only.processes.is_empty());
+
+        let unnamed = timeline.series_focused(i64::MIN, i64::MAX, Some((id, 999, 1000)));
+        assert_eq!(unnamed.tasks[&id].len(), all.tasks[&id].len());
+        assert!(unnamed.processes.is_empty());
     }
 
     #[test]

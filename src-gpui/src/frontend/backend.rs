@@ -360,11 +360,25 @@ impl Desktop {
             Ok(reply) => {
                 // Read off this thread, it may predate a theme or language
                 // chosen here since (`settings_reply`).
-                let reply = match reply {
+                let mut reply = match reply {
                     AppReply::Settings(view) => AppReply::Settings(
                         settings_reply::with_appearance_of(view, &self.host.settings().get()),
                     ),
                     reply => reply,
+                };
+                // 任务概览与曲线的数据量大，直接移交所有权，避免在界面线程再复制一份。
+                let handed_over = match (pending.cache.as_ref(), &mut reply) {
+                    (Some(Answer::TaskOverview), AppReply::TaskOverview(told)) => {
+                        self.held.task_overview =
+                            super::held::Heard::Told(std::rc::Rc::new(std::mem::take(told)));
+                        true
+                    }
+                    (Some(Answer::TaskSeries), AppReply::TaskSeries(told)) => {
+                        self.held.task_series =
+                            super::held::Heard::Told(std::rc::Rc::new(std::mem::take(told)));
+                        true
+                    }
+                    _ => false,
                 };
                 let cmd_name = pending.command.command_name();
                 // Polling keeps external state current; identical read results do
@@ -379,7 +393,7 @@ impl Desktop {
                 let settings = pending.cache == Some(Answer::Settings)
                     || (pending.command.is_setter() && is_settings_reply);
                 if let Some(key) = pending.cache.as_ref() {
-                    let kept = self.held.keep(key, &reply);
+                    let kept = handed_over || self.held.keep(key, &reply);
                     // A locate-problem click made before the tree arrived
                     // runs once the device list is held.
                     if matches!(key, Answer::Devices) && self.hardware.has_pending_locate_problem()

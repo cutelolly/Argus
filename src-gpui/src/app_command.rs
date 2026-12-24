@@ -681,6 +681,11 @@ pub enum AppCommand {
     TaskSeries {
         start_ms: i64,
         end_ms: i64,
+        /// 只取机器与任务级曲线，并在 `process` 有值时附带该进程的曲线；
+        /// `false` 保持返回全部任务与进程曲线的旧语义（自动化等）。
+        tasks_only: bool,
+        /// `tasks_only` 时要附带曲线的进程：`(任务 id, pid, 创建时间)`。
+        process: Option<(u64, u32, i64)>,
     },
     StartTask {
         title: Option<String>,
@@ -1861,8 +1866,20 @@ impl AppCommand {
             Self::HistoryEvents { from, to } | Self::HistoryChannels { from, to } => {
                 json!({ "from": from, "to": to })
             }
-            Self::TaskSeries { start_ms, end_ms } => {
-                json!({ "startMs": start_ms, "endMs": end_ms })
+            Self::TaskSeries {
+                start_ms,
+                end_ms,
+                tasks_only,
+                process,
+            } => {
+                let mut value = json!({ "startMs": start_ms, "endMs": end_ms });
+                if *tasks_only {
+                    value["tasksOnly"] = json!(true);
+                    if let Some((task_id, pid, create_time)) = process {
+                        value["process"] = json!([task_id, pid, create_time]);
+                    }
+                }
+                value
             }
             Self::HistoryFrame { ts } => json!({ "ts": ts }),
             Self::HistoryTable {
@@ -2019,6 +2036,11 @@ impl AppCommand {
                 start_ms: optional_i64_arg(args, &["startMs", "start_ms", "start"])?
                     .unwrap_or(i64::MIN),
                 end_ms: optional_i64_arg(args, &["endMs", "end_ms", "end"])?.unwrap_or(i64::MAX),
+                tasks_only: arg_or_default(args, "tasksOnly"),
+                process: match args.get("process") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(arg::<(u64, u32, i64)>(args, "process")?),
+                },
             },
             "start_task" => Self::StartTask {
                 title: arg_or_default(args, "title"),
@@ -2135,8 +2157,15 @@ mod tests {
     fn task_series_args_default_to_the_full_i64_range_and_keep_json_i64() {
         let (command, _) = AppCommand::from_test_control("task_series", &json!({})).unwrap();
         match command {
-            AppCommand::TaskSeries { start_ms, end_ms } => {
+            AppCommand::TaskSeries {
+                start_ms,
+                end_ms,
+                tasks_only,
+                process,
+            } => {
                 assert_eq!((start_ms, end_ms), (i64::MIN, i64::MAX));
+                assert!(!tasks_only);
+                assert_eq!(process, None);
             }
             _ => panic!("expected task series"),
         }
@@ -2151,6 +2180,32 @@ mod tests {
         assert!(AppCommand::from_test_control("task_series", &json!({ "startMs": 1.5 })).is_err());
         assert!(
             AppCommand::from_test_control("task_series", &json!({ "startMs": "1000" })).is_err()
+        );
+        let (command, _) = AppCommand::from_test_control(
+            "task_series",
+            &json!({ "startMs": 10, "endMs": 20, "tasksOnly": true, "process": [7, 123, 999] }),
+        )
+        .unwrap();
+        match &command {
+            AppCommand::TaskSeries {
+                tasks_only,
+                process,
+                ..
+            } => {
+                assert!(*tasks_only);
+                assert_eq!(*process, Some((7, 123, 999)));
+            }
+            _ => panic!("expected task series"),
+        }
+        let value = command.skipped_args(&Default::default());
+        assert_eq!(value["tasksOnly"], json!(true));
+        assert_eq!(value["process"], json!([7, 123, 999]));
+        assert!(
+            AppCommand::from_test_control(
+                "task_series",
+                &json!({ "startMs": 10, "endMs": 20, "process": [7, "x", 999] })
+            )
+            .is_err()
         );
 
         let mut reply = argus_app::tasks_timeline::TaskSeriesView::default();

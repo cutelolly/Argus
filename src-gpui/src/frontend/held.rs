@@ -124,8 +124,9 @@ pub(in crate::frontend) struct Held {
     pub(in crate::frontend) ai_access: Heard<argus_app::automation::AccessStatus>,
     /// The process watch; nothing while no process is watched.
     pub(in crate::frontend) process_watch: Heard<WatchView>,
-    pub(in crate::frontend) task_overview: Heard<argus_app::tasks_timeline::TaskOverview>,
-    pub(in crate::frontend) task_series: Heard<argus_app::tasks_timeline::TaskSeriesView>,
+    /// 任务页的概览与曲线数据体积较大，界面各处共用同一份，避免复制。
+    pub(in crate::frontend) task_overview: Heard<Rc<argus_app::tasks_timeline::TaskOverview>>,
+    pub(in crate::frontend) task_series: Heard<Rc<argus_app::tasks_timeline::TaskSeriesView>>,
     pub(in crate::frontend) lockers: Heard<LockReport>,
     pub(in crate::frontend) desktop_shell: Heard<Identity>,
     /// The registered debugger; nothing when none is.
@@ -296,10 +297,10 @@ impl Held {
                 self.process_watch = told.clone().into();
             }
             (Answer::TaskOverview, AppReply::TaskOverview(told)) => {
-                self.task_overview = Heard::Told(told.clone());
+                self.task_overview = Heard::Told(Rc::new(told.clone()));
             }
             (Answer::TaskSeries, AppReply::TaskSeries(told)) => {
-                self.task_series = Heard::Told(told.clone());
+                self.task_series = Heard::Told(Rc::new(told.clone()));
             }
             (Answer::Lockers, AppReply::LockReport(told)) => {
                 self.lockers = Heard::Told(told.clone());

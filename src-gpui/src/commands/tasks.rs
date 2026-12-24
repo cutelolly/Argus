@@ -36,9 +36,19 @@ pub fn status(host: &Host) -> Result<TaskOverview, HostActionError> {
     Ok(overview(&timeline))
 }
 
-pub fn series(host: &Host, start_ms: i64, end_ms: i64) -> Result<TaskSeriesView, HostActionError> {
+pub fn series(
+    host: &Host,
+    start_ms: i64,
+    end_ms: i64,
+    tasks_only: bool,
+    process: Option<(u64, u32, i64)>,
+) -> Result<TaskSeriesView, HostActionError> {
     let timeline = lock(host)?;
-    Ok(timeline.series(start_ms, end_ms))
+    if tasks_only {
+        Ok(timeline.series_focused(start_ms, end_ms, process))
+    } else {
+        Ok(timeline.series(start_ms, end_ms))
+    }
 }
 
 pub fn start(

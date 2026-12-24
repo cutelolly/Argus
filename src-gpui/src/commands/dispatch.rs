@@ -247,9 +247,14 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
             Ok(AppReply::AiAccessStatus(commands::ai_access_status(host)))
         }
         AppCommand::TaskOverview => Ok(AppReply::TaskOverview(commands::task_overview(host)?)),
-        AppCommand::TaskSeries { start_ms, end_ms } => Ok(AppReply::TaskSeries(
-            commands::task_series(host, start_ms, end_ms)?,
-        )),
+        AppCommand::TaskSeries {
+            start_ms,
+            end_ms,
+            tasks_only,
+            process,
+        } => Ok(AppReply::TaskSeries(commands::task_series(
+            host, start_ms, end_ms, tasks_only, process,
+        )?)),
         AppCommand::StartTask { title, kind, roots } => Ok(AppReply::TaskOverview(
             commands::start_task(host, title, kind, roots)?,
         )),

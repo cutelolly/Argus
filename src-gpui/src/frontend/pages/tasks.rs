@@ -173,6 +173,22 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// 时间吸附点缓存：任务概览未换或整体范围未变时，拖拽重绘直接复用上一次的结果。
+#[derive(Clone, Debug, Default)]
+struct TimelineSnapCache {
+    /// 持有当前概览的一份引用，既是缓存来源（同一对象才复用），也避免地址被新概览复用。
+    overview: Option<Rc<TaskOverview>>,
+    full: (i64, i64),
+    points: Option<Rc<Vec<i64>>>,
+}
+
+impl PartialEq for TimelineSnapCache {
+    fn eq(&self, _: &Self) -> bool {
+        // 缓存不参与界面状态的比较。
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::frontend) struct TasksState {
     pub selected: Option<u64>,
@@ -203,8 +219,10 @@ pub(in crate::frontend) struct TasksState {
     /// in the chart header rather than inside the strip) can brighten.
     directory_hovered: bool,
     pub dragging_metric: Option<argus_view_logic::task_charts::TaskMetric>,
-    pub series_range: Option<(i64, i64)>,
+    /// 最近一次曲线请求的范围及附带的进程曲线（悬浮在进程条上时）。
+    pub series_range: Option<(i64, i64, Option<(u64, u32, i64)>)>,
     pub last_series_request_ms: i64,
+    snap_cache: TimelineSnapCache,
     pub order_metric: argus_view_logic::task_order::TaskOrderMetric,
     pub order_descending: bool,
     /// The application table's order, widths, selection and edge drag; private
@@ -1177,17 +1195,51 @@ impl Desktop {
             {
                 self.tasks.selected = overview.tasks.first().map(|task| task.id);
             }
+            if !self
+                .tasks
+                .snap_cache
+                .overview
+                .as_ref()
+                .is_some_and(|cached| Rc::ptr_eq(cached, &overview))
+            {
+                self.tasks.snap_cache = TimelineSnapCache {
+                    overview: Some(Rc::clone(&overview)),
+                    ..TimelineSnapCache::default()
+                };
+            }
             let range = self.timeline_window(&overview);
             if let Some(range) = range {
-                let changed = self.tasks.series_range != Some((range.start_ms, range.end_ms));
-                let stale = self.held.task_series.came()
-                    && argus_app::tasks_timeline::now_ms()
-                        .saturating_sub(self.tasks.last_series_request_ms)
-                        > 5_000;
-                if (changed || stale) && !self.awaits(&Answer::TaskSeries) {
-                    self.tasks.series_range = Some((range.start_ms, range.end_ms));
-                    self.tasks.last_series_request_ms = argus_app::tasks_timeline::now_ms();
-                    self.load_task_series(window, cx, range);
+                let now = argus_app::tasks_timeline::now_ms();
+                // 与图表取数一致：悬浮在进程条上时额外取该进程的曲线，其余进程曲线不随请求携带。
+                let series_process = if self.tasks.hover_bar
+                    && let Some(task_id) = self.tasks.hover_task
+                    && let Some((pid, create_time)) = self.tasks.hover_process
+                    && overview
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == task_id)
+                        .is_some_and(|task| {
+                            task.processes.iter().any(|process| {
+                                process.pid == pid && process.create_time == create_time
+                            })
+                        }) {
+                    Some((task_id, pid, create_time))
+                } else {
+                    None
+                };
+                let key = Some((range.start_ms, range.end_ms, series_process));
+                let changed = self.tasks.series_range != key;
+                // 只有窗口贴近最新时间时才有新数据可取；查看历史范围时不必周期性重取。
+                let at_live_edge = range.end_ms.saturating_add(120_000) >= now;
+                let stale = at_live_edge
+                    && self.held.task_series.came()
+                    && now.saturating_sub(self.tasks.last_series_request_ms) > 5_000;
+                // 拖动范围手柄期间不重新请求曲线：松手后的重绘再按最终范围取一次。
+                let dragging = self.tasks.range_drag.is_some();
+                if !dragging && (changed || stale) && !self.awaits(&Answer::TaskSeries) {
+                    self.tasks.series_range = key;
+                    self.tasks.last_series_request_ms = now;
+                    self.load_task_series(window, cx, range, series_process);
                 }
             }
             self.tasks_content(overview, window, cx)
@@ -1204,7 +1256,7 @@ impl Desktop {
 
     fn tasks_content(
         &mut self,
-        overview: TaskOverview,
+        overview: std::rc::Rc<TaskOverview>,
         native_window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1216,8 +1268,7 @@ impl Desktop {
         let selected = overview
             .tasks
             .iter()
-            .find(|task| Some(task.id) == self.tasks.selected)
-            .cloned();
+            .find(|task| Some(task.id) == self.tasks.selected);
         let mut column = div()
             .flex_1()
             .min_w_0()
@@ -1241,7 +1292,7 @@ impl Desktop {
                     .iter()
                     .find(|process| (process.pid, process.create_time) == key)
                 {
-                    column = column.child(self.process_inspector(&task, process));
+                    column = column.child(self.process_inspector(task, process));
                 } else {
                     column = column.child(self.task_detail(task, native_window, cx));
                 }
@@ -2121,11 +2172,19 @@ impl Desktop {
         cx.notify();
     }
 
-    fn load_task_series(&mut self, window: &mut Window, cx: &mut Context<Self>, range: TimeWindow) {
+    fn load_task_series(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        range: TimeWindow,
+        process: Option<(u64, u32, i64)>,
+    ) {
         self.request(
             AppCommand::TaskSeries {
                 start_ms: range.start_ms,
                 end_ms: range.end_ms,
+                tasks_only: true,
+                process,
             },
             Some(Answer::TaskSeries),
             RequestMeta::default(),
@@ -2747,29 +2806,34 @@ impl Desktop {
             if chosen {
                 let mut processes: Vec<&TrackedProcess> = task.processes.iter().collect();
                 processes.sort_by(|a, b| {
+                    // 比较时借用名称，避免排序过程中反复分配字符串。
+                    let fallback_a;
                     let name_a = if a.name.is_empty() {
-                        format!("PID {}", a.pid)
+                        fallback_a = format!("PID {}", a.pid);
+                        fallback_a.as_str()
                     } else {
-                        a.name.clone()
+                        a.name.as_str()
                     };
+                    let fallback_b;
                     let name_b = if b.name.is_empty() {
-                        format!("PID {}", b.pid)
+                        fallback_b = format!("PID {}", b.pid);
+                        fallback_b.as_str()
                     } else {
-                        b.name.clone()
+                        b.name.as_str()
                     };
                     let ordering = if matches!(
                         order_metric,
                         argus_view_logic::task_order::TaskOrderMetric::Category
                             | argus_view_logic::task_order::TaskOrderMetric::Name
                     ) {
-                        ordered_name(&name_a, &name_b, order_descending)
+                        ordered_name(name_a, name_b, order_descending)
                     } else {
                         ordered_total(
                             process_order_value(a, order_metric),
                             process_order_value(b, order_metric),
                             order_descending,
                         )
-                        .then_with(|| ordered_name(&name_a, &name_b, false))
+                        .then_with(|| ordered_name(name_a, name_b, false))
                     };
                     ordering
                         .then(a.pid.cmp(&b.pid))
@@ -3579,7 +3643,7 @@ impl Desktop {
         let Some(prefs) = &self.tasks.chart_prefs else {
             return div().into_any_element();
         };
-        let series = self.held.task_series.get();
+        let series = self.held.task_series.get().map(|series| &**series);
         let hover_task = self
             .tasks
             .hover_bar
@@ -3658,7 +3722,24 @@ impl Desktop {
         let timeline_plot_width =
             (viewport_width - 24. - scrollbar::SIZE - directory_width - tasks_charts::AXIS_WIDTH)
                 .max(240.);
-        let snap_points = Rc::new(timeline_snap_points(overview, full));
+        let snap_overview = overview as *const TaskOverview as usize;
+        let cached_overview = self
+            .tasks
+            .snap_cache
+            .overview
+            .as_ref()
+            .map_or(0, |cached| Rc::as_ptr(cached) as usize);
+        let snap_points = if cached_overview == snap_overview
+            && self.tasks.snap_cache.full == (full.start_ms, full.end_ms)
+            && let Some(points) = &self.tasks.snap_cache.points
+        {
+            points.clone()
+        } else {
+            let points = Rc::new(timeline_snap_points(overview, full));
+            self.tasks.snap_cache.full = (full.start_ms, full.end_ms);
+            self.tasks.snap_cache.points = Some(points.clone());
+            points
+        };
         let selected = time_window.clamped_within(&full);
         let raw_start = full.fraction_at(selected.start_ms);
         let raw_end = full.fraction_at(selected.end_ms);
@@ -6954,7 +7035,7 @@ impl Desktop {
 
     fn task_detail(
         &self,
-        task: TaskView,
+        task: &TaskView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -6997,7 +7078,7 @@ impl Desktop {
                         argus_core::tr!("tasksTimeline.gaps", count = task.gaps)
                     )),
             )
-            .child(self.resource_grid(&task))
+            .child(self.resource_grid(task))
             .child(
                 div()
                     .flex()
@@ -7027,7 +7108,7 @@ impl Desktop {
                             .child(label("tasksTimeline.energyNote")),
                     ),
             )
-            .child(self.application_section(&task, window, cx));
+            .child(self.application_section(task, window, cx));
         if task.truncated {
             detail = detail.child(
                 div()
