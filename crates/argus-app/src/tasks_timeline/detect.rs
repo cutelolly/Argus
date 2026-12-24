@@ -6,12 +6,16 @@
 use argus_core::ProcessRow;
 
 /// Exact executable names of applications whose main process is a dedicated
-/// AI client, AI programming environment, or an editor with a built-in AI
-/// chat/assistant panel. Generic browsers remain excluded; editors without a
-/// built-in AI chat panel are intentionally absent.
+/// AI client, AI programming environment, an editor with a built-in AI
+/// chat/assistant panel, or a browser that can reach online AI chat
+/// websites. Because Argus inspects process identity only (never command
+/// lines, URLs or window titles), a browser process is attributed to AI
+/// activity as a whole: all of its tabs share the task, even when some tabs
+/// are unrelated to AI.
 const BUILT_IN_EXECUTABLES: &[&str] = &[
     "aider.exe",
     "antigravity.exe",
+    "brave.exe",
     "chatbox.exe",
     "chatgpt.exe",
     "cherry studio.exe",
@@ -20,10 +24,12 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "code - insiders.exe",
     "codex.exe",
     "copilot.exe",
+    "chrome.exe",
     "cursor.exe",
     "deepseek.exe",
     "devin.exe",
     "doubao.exe",
+    "firefox.exe",
     "gemini.exe",
     "gpt4all.exe",
     "idea64.exe",
@@ -35,17 +41,21 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "mistral.exe",
     "mistral vibe.exe",
     "msty.exe",
+    "msedge.exe",
     "ollama app.exe",
     "opencode-cli.exe",
     "opencode-desktop.exe",
     "opencode-pty.exe",
+    "opera.exe",
     "perplexity.exe",
     "pycharm64.exe",
     "qwen.exe",
     "rider64.exe",
+    "safari.exe",
     "trae.exe",
     "trae cn.exe",
     "trae-cn.exe",
+    "vivaldi.exe",
     "webstorm64.exe",
     "windsurf.exe",
     "yuanbao.exe",
@@ -198,9 +208,12 @@ mod tests {
         assert!(built_in_ai(&row("pycharm64.exe", None)));
         // Zed ships a built-in agent.
         assert!(built_in_ai(&row("zed.exe", None)));
-        // Browsers and plain ollama (no desktop app) remain excluded.
-        assert!(!built_in_ai(&row("chrome.exe", None)));
-        assert!(!built_in_ai(&row("firefox.exe", None)));
+        // Browsers that can reach online AI chat sites are now attributed to
+        // AI activity as a whole (process identity only, no URL inspection).
+        assert!(built_in_ai(&row("chrome.exe", None)));
+        assert!(built_in_ai(&row("msedge.exe", None)));
+        assert!(built_in_ai(&row("firefox.exe", None)));
+        // Plain ollama (no desktop app) remains excluded.
         assert!(!built_in_ai(&row("ollama.exe", None)));
     }
 
