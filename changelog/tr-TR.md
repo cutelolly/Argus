@@ -4,6 +4,13 @@
 
 Her Argus sürümündeki kullanıcının görebileceği değişiklikler. Sürümler [Anlamsal Sürümleme](https://semver.org/) kurallarına uyar. Bu dosya, [Basitleştirilmiş Çince değişiklik günlüğünden](zh-CN.md) madde madde çevrilmiştir.
 
+## [0.9.3] - 2026-12-24
+
+### Yeni özellikler
+
+- **İşlemler sayfasındaki «Yalıtılmış» sütunu**: Windows Görev Yöneticisi'ndeki «Yalıtılmış» sütununa karşılık gelen yeni bir isteğe bağlı «Yalıtılmış» sütunu, işlemin bir AppContainer sanal alanında çalışıp çalışmadığını gösterir. Paketlenmiş uygulama işlemleri her zaman sanal alan içinde çalışır ve «Evet» gösterir; normal masaüstü işlemleri «Hayır» gösterir. Varsayılan olarak gizlidir ve «Sütunları seç» iletişim kutusundaki «Genel» grubundan etkinleştirilir.
+- **Katlanabilir donanım özeti**: Donanım merkezindeki «Anakart özeti», artık yalnızca simgeyi, başlığı ve bileşen adlarının bir özetini gösteren kompakt bir satıra katlanabilir. Tam bileşen listesini genişletip geri yüklemek için tekrar tıklayın.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 v0.9.2, işlem adlarının yanına işaretler, dijital imza doğrulaması, İşlemler sayfasına “Dağılım” görünümü ve görev çubuğu izleyicisine “İki satır eğri” stilini ekler; fare tekerleği ve dokunmatik yüzeyle kaydırma hissini de iyileştirir. Bu sürüm ayrıca bazı anakartlarda çekirdek sensörleri açıldıktan sonra tüm sistemin donma riskini azaltır ve çeşitli görev çubuğu düzenlerinde görev çubuğu izleyicisinin konumunu düzeltir. Ayrıcalıklı hizmeti veya yapay zekâ erişimini kullanıyorsanız önce “Yükseltme notları”nı okuyun.

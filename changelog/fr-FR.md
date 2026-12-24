@@ -4,6 +4,13 @@
 
 Modifications visibles par les utilisateurs dans chaque version d’Argus. Les numéros de version suivent la [gestion sémantique de version](https://semver.org/lang/fr/). Ce fichier est traduit du [journal des modifications en chinois simplifié](zh-CN.md), auquel il correspond entrée par entrée.
 
+## [0.9.3] - 2026-12-24
+
+### Nouvelles fonctionnalités
+
+- **Colonne « Isolé » dans la page des processus** : une nouvelle colonne facultative « Isolé », équivalente à la colonne « Isolé » du Gestionnaire des tâches Windows, indique si le processus s’exécute dans un bac à sable AppContainer. Les processus d’applications empaquetées s’exécutent toujours dans le bac à sable et affichent « Oui » ; les processus de bureau classiques affichent « Non ». Elle est masquée par défaut et s’active dans le groupe « Général » de la boîte de dialogue « Choisir les colonnes ».
+- **Aperçu matériel repliable** : l’« Aperçu de la carte mère » du centre matériel peut désormais être replié sur une seule ligne compacte n’affichant que l’icône, le titre et un résumé des noms des composants. Cliquez à nouveau pour déplier et restaurer la liste complète des composants.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 La version v0.9.2 ajoute des indicateurs à côté des noms de processus, la vérification des signatures numériques, la vue « Répartition » dans Processus et le style « Courbes sur deux lignes » pour le moniteur de barre des tâches, et rend le défilement à la molette et au pavé tactile plus agréable. Cette version réduit aussi le risque de blocage complet de l’ordinateur après l’activation des capteurs du noyau sur certaines cartes mères, et corrige la position du moniteur de barre des tâches dans plusieurs dispositions de la barre des tâches. Si vous utilisez le service privilégié ou l’accès IA, lisez d’abord « Remarques sur la mise à jour ».

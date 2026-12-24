@@ -4,6 +4,13 @@
 
 User-visible changes in each Argus release. Versions follow [Semantic Versioning](https://semver.org/). This file is translated from the [Simplified Chinese changelog](zh-CN.md), entry for entry.
 
+## [0.9.3] - 2026-12-24
+
+### Features
+
+- **"Isolated" column on the Processes page**: A new optional "Isolated" column matches Windows Task Manager's "Isolated" column and shows whether a process runs inside an AppContainer sandbox. Packaged app processes always run inside the sandbox and show "Yes"; ordinary desktop processes show "No". It is hidden by default; enable it from the "General" group in the "Choose columns" dialog.
+- **Collapsible hardware overview**: The "Motherboard overview" in the hardware center can now be collapsed into a single compact row showing only the icon, title, and a summary of part names. Click again to expand and restore the full parts list.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 v0.9.2 adds marks beside process names, digital signature verification, the “Distribution” view on Processes and the “Two-row curves” style for the taskbar monitor, and makes mouse wheel and touchpad scrolling feel better. This release also lowers the risk of a full system freeze after turning on kernel sensors on some motherboards, and fixes the taskbar monitor's position on several taskbar layouts. If you use the privileged service or AI access, read “Upgrading” first.

@@ -4,6 +4,13 @@
 
 Cambios visibles para el usuario en cada versión de Argus. La numeración sigue el [versionado semántico](https://semver.org/lang/es/). Este archivo es una traducción del [registro de cambios en chino simplificado](zh-CN.md), con correspondencia entrada por entrada.
 
+## [0.9.3] - 2026-12-24
+
+### Nuevas funciones
+
+- **Columna «Aislado» en la página de procesos**: una nueva columna opcional «Aislado», equivalente a la columna «Aislado» del Administrador de tareas de Windows, indica si el proceso se ejecuta dentro de un espacio aislado AppContainer. Los procesos de aplicaciones empaquetadas siempre se ejecutan dentro del espacio aislado y muestran «Sí»; los procesos de escritorio normales muestran «No». Está oculta de forma predeterminada y se activa en el grupo «General» del cuadro de diálogo «Elegir columnas».
+- **Resumen de hardware plegable**: el «Resumen de la placa base» del centro de hardware ahora se puede plegar en una única fila compacta que muestra solo el icono, el título y un resumen de los nombres de los componentes. Vuelve a hacer clic para expandir y restaurar la lista completa de componentes.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 La versión v0.9.2 añade marcas junto a los nombres de los procesos, la comprobación de firmas digitales, la vista «Distribución» en Procesos y el estilo «Curvas en dos filas» del monitor en la barra de tareas, y mejora el desplazamiento con la rueda del ratón y el panel táctil. Esta versión también reduce el riesgo de que el equipo se bloquee por completo al activar los sensores del kernel en algunas placas base, y corrige la posición del monitor en la barra de tareas en varias disposiciones de la barra. Si utiliza el servicio privilegiado o el acceso de IA, lea primero «Notas de actualización».
