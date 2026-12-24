@@ -83,8 +83,8 @@ fn cell(row: &Row, field: &Field) -> String {
         CellKind::ProcessBoolean => metric()
             .map(|value| {
                 label(match (field.key, value > 0.) {
-                    ("suspended" | "elevated", true) => "processes.columns.yes",
-                    ("suspended" | "elevated", false) => "processes.columns.no",
+                    ("suspended" | "elevated" | "isolation", true) => "processes.columns.yes",
+                    ("suspended" | "elevated" | "isolation", false) => "processes.columns.no",
                     (_, true) => "common.on",
                     (_, false) => "common.off",
                 })

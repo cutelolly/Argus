@@ -125,6 +125,10 @@
       "label": "已提升",
       "title": "进程是否以管理员权限运行。"
     },
+    "isolation": {
+      "label": "隔离",
+      "title": "进程是否运行在 AppContainer 沙箱中（打包应用进程），与 Windows 任务管理器的“隔离”列一致。"
+    },
     "commandLine": {
       "label": "命令行",
       "title": "启动进程时使用的完整命令行，包括参数。"

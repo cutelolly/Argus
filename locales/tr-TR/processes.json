@@ -131,6 +131,10 @@
       "label": "Yükseltilmiş",
       "title": "İşlemin yönetici haklarıyla çalışıp çalışmadığı."
     },
+    "isolation": {
+      "label": "Yalıtılmış",
+      "title": "İşlemin bir AppContainer sanal alanında (paketlenmiş uygulama işlemleri) çalışıp çalışmadığı; Windows Görev Yöneticisi'ndeki «Yalıtılmış» sütunuyla aynıdır."
+    },
     "commandLine": {
       "label": "Komut satırı",
       "title": "İşlemin bağımsız değişkenler dahil başlatıldığı tam komut satırı."

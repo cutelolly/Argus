@@ -1078,6 +1078,7 @@ impl Row {
                 | ProcessColumn::SessionId
                 | ProcessColumn::CreateTime
                 | ProcessColumn::Elevated
+                | ProcessColumn::Isolation
                 | ProcessColumn::Type
                 | ProcessColumn::Category
                 | ProcessColumn::Gpu

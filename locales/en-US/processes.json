@@ -131,6 +131,10 @@
       "label": "Elevated",
       "title": "Whether the process runs with administrator rights."
     },
+    "isolation": {
+      "label": "Isolated",
+      "title": "Whether the process runs inside an AppContainer sandbox (packaged app processes), matching Windows Task Manager's \"Isolated\" column."
+    },
     "commandLine": {
       "label": "Command line",
       "title": "Full command line the process was started with, including arguments."

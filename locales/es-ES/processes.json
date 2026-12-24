@@ -133,6 +133,10 @@
       "label": "Elevado",
       "title": "Indica si el proceso se ejecuta con permisos de administrador."
     },
+    "isolation": {
+      "label": "Aislado",
+      "title": "Indica si el proceso se ejecuta dentro de un espacio aislado AppContainer (procesos de aplicaciones empaquetadas), como la columna «Aislado» del Administrador de tareas de Windows."
+    },
     "commandLine": {
       "label": "Línea de comandos",
       "title": "Línea de comandos completa con la que se inició el proceso, con sus argumentos."

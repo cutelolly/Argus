@@ -131,6 +131,10 @@
       "label": "Erhöht",
       "title": "Gibt an, ob der Prozess mit Administratorrechten läuft."
     },
+    "isolation": {
+      "label": "Isoliert",
+      "title": "Ob der Prozess in einer AppContainer-Sandbox läuft (verpackte App-Prozesse), wie die Spalte „Isoliert“ des Windows Task-Managers."
+    },
     "commandLine": {
       "label": "Befehlszeile",
       "title": "Vollständige Befehlszeile, mit der der Prozess gestartet wurde, einschließlich Argumenten."

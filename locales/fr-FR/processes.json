@@ -133,6 +133,10 @@
       "label": "Élevé",
       "title": "Indique si le processus s’exécute avec les droits d’administrateur."
     },
+    "isolation": {
+      "label": "Isolé",
+      "title": "Indique si le processus s’exécute dans un bac à sable AppContainer (processus d’application empaquetée), comme la colonne « Isolé » du Gestionnaire des tâches Windows."
+    },
     "commandLine": {
       "label": "Ligne de commande",
       "title": "Ligne de commande complète utilisée pour démarrer le processus, arguments compris."

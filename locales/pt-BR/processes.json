@@ -133,6 +133,10 @@
       "label": "Elevado",
       "title": "Indica se o processo é executado com privilégios de administrador."
     },
+    "isolation": {
+      "label": "Isolado",
+      "title": "Indica se o processo é executado dentro de uma sandbox AppContainer (processos de aplicativos empacotados), como a coluna «Isolado» do Gerenciador de Tarefas do Windows."
+    },
     "commandLine": {
       "label": "Linha de comando",
       "title": "Linha de comando completa usada para iniciar o processo, incluindo argumentos."

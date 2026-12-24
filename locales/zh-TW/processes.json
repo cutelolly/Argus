@@ -108,6 +108,10 @@
       "label": "已提高權限",
       "title": "處理程序是否以系統管理員權限執行。"
     },
+    "isolation": {
+      "label": "隔離",
+      "title": "處理程序是否執行在 AppContainer 沙箱中（打包應用程式處理程序），與 Windows 工作管理員的「隔離」欄一致。"
+    },
     "commandLine": {
       "label": "命令列",
       "title": "啟動處理程序時使用的完整命令列，包括引數。"

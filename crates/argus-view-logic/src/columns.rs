@@ -55,6 +55,9 @@ pub enum ProcessColumn {
     Signature,
     Architecture,
     Elevated,
+    /// Whether the process runs in an AppContainer sandbox (`package` is
+    /// set), as Windows 11's Task Manager "Isolated" column shows it.
+    Isolation,
     CommandLine,
     SessionId,
     CreateTime,
@@ -160,6 +163,7 @@ impl ProcessColumn {
             "signature" => Some(Self::Signature),
             "architecture" => Some(Self::Architecture),
             "elevated" => Some(Self::Elevated),
+            "isolation" => Some(Self::Isolation),
             "commandLine" => Some(Self::CommandLine),
             "sessionId" => Some(Self::SessionId),
             "createTime" => Some(Self::CreateTime),
@@ -378,6 +382,10 @@ impl ProcessColumn {
         }
         match self {
             Self::Elevated => p.facts.elevated.map(|v| f64::from(u8::from(v))),
+            // The packaged-app identity is a static fact of the process, not a
+            // sampled counter: a packaged process always runs in an
+            // AppContainer sandbox.
+            Self::Isolation => Some(f64::from(u8::from(p.package.is_some()))),
             Self::SessionId => Some(f64::from(p.session_id)),
             Self::Threads => Some(f64::from(p.threads)),
             Self::Handles => Some(f64::from(p.handles)),
@@ -611,6 +619,14 @@ pub const DEFINITIONS: &[Definition] = &[
     column(
         ProcessColumn::Elevated,
         "elevated",
+        "general",
+        Boolean,
+        90.,
+        false,
+    ),
+    column(
+        ProcessColumn::Isolation,
+        "isolation",
         "general",
         Boolean,
         90.,
