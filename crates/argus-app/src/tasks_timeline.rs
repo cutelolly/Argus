@@ -503,6 +503,10 @@ pub struct TaskTimeline {
     latest_power: PowerStatus,
     /// When an automatic session's root was first found missing.
     automatic_missing_since: HashMap<u64, i64>,
+    /// 厂商域名解析出的远程 IP 集合；非持久化，启动后首次采样时后台重建。
+    vendor_ips: domain_ai::VendorIpMap,
+    /// 上次重建厂商 IP 缓存的时刻。
+    last_dns_refresh: Option<Instant>,
 }
 
 impl Default for TaskTimeline {
@@ -527,6 +531,8 @@ impl Default for TaskTimeline {
             last_periodic_save: Instant::now(),
             latest_power: PowerStatus::default(),
             automatic_missing_since: HashMap::new(),
+            vendor_ips: domain_ai::VendorIpMap::new(),
+            last_dns_refresh: None,
         }
     }
 }
@@ -1088,6 +1094,7 @@ impl TaskTimeline {
         self.update_power_status(snapshot);
         self.discover_automatic(snapshot);
         self.discover_descendants(snapshot);
+        self.discover_vendor_traffic(snapshot);
         if interval_ms.is_some() {
             let mut point = machine_sample(snapshot);
             point.gap_before = self.gap_before_next_sample;
@@ -1632,6 +1639,88 @@ impl TaskTimeline {
             if snapshot.timestamp.saturating_sub(missing_since) >= 15_000 {
                 self.end(id, snapshot.timestamp);
                 self.automatic_missing_since.remove(&id);
+            }
+        }
+    }
+
+    /// 通过网络连接的远程 IP 命中 AI 厂商域名白名单，把对应进程归因到
+    /// 该厂商的自动 AI 任务。域名解析低频后台刷新，连接采样同样低频。
+    /// 仅在自动录制开启时生效，且不与已有的进程名识别任务重复归因。
+    fn discover_vendor_traffic(&mut self, snapshot: &Snapshot) {
+        if !self.store.automation.enabled {
+            return;
+        }
+        // 每 5 分钟重建一次厂商 IP 缓存；首次立即解析。
+        const DNS_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+        let stale = self
+            .last_dns_refresh
+            .map(|last| last.elapsed() >= DNS_REFRESH_INTERVAL)
+            .unwrap_or(true);
+        if stale {
+            let resolved = domain_ai::resolve_vendor_domains();
+            let wire: Vec<(&str, Vec<std::net::IpAddr>)> =
+                resolved.iter().map(|(d, ips)| (d.as_str(), ips.clone())).collect();
+            self.vendor_ips.rebuild(&wire);
+            self.last_dns_refresh = Some(Instant::now());
+        }
+        if self.vendor_ips.is_empty() {
+            return;
+        }
+        // 采集当前 TCP 连接，把命中厂商 IP 的连接 PID 收集起来。
+        #[cfg(windows)]
+        let connections = argus_core::connections::list();
+        #[cfg(not(windows))]
+        let connections: Vec<argus_core::connections::Connection> = Vec::new();
+        let mut hit_pids: HashMap<u32, &'static str> = HashMap::new();
+        for conn in &connections {
+            let Some(remote) = conn.remote_address.as_deref() else {
+                continue;
+            };
+            let Ok(ip) = remote.parse::<std::net::IpAddr>() else {
+                continue;
+            };
+            if let Some(vendor) = self.vendor_ips.vendor_for_ip(&ip) {
+                hit_pids.insert(conn.pid, vendor);
+            }
+        }
+        if hit_pids.is_empty() {
+            return;
+        }
+        // 对每个命中进程，找到其在快照中的行，沿父子树归因到主客户端。
+        let by_pid: HashMap<u32, &argus_core::ProcessRow> = snapshot
+            .processes
+            .iter()
+            .map(|row| (row.pid, row))
+            .collect();
+        for (pid, vendor) in hit_pids {
+            let Some(row) = by_pid.get(&pid).copied() else {
+                continue;
+            };
+            let Some(key) = verified_key(row.pid, row.create_time.raw()) else {
+                continue;
+            };
+            // 已被任何活跃自动任务跟踪则跳过，避免重复。
+            let already = self.store.tasks.iter().any(|task| {
+                task.status == TaskStatus::Active
+                    && task.origin == TaskOrigin::Automatic
+                    && task.processes
+                        .iter()
+                        .any(|p| p.pid == key.pid && p.create_time == key.create_time)
+            });
+            if already {
+                continue;
+            }
+            let id = self.start(
+                Some(vendor.to_string()),
+                "AI activity",
+                "Activity",
+                TaskKind::Ai,
+                vec![key],
+                snapshot.timestamp,
+            );
+            if let Some(task) = self.store.tasks.iter_mut().find(|task| task.id == id) {
+                task.origin = TaskOrigin::Automatic;
+                task.category = TaskCategory::Conversation;
             }
         }
     }

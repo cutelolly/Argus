@@ -100,6 +100,27 @@ impl VendorIpMap {
     }
 }
 
+/// 用系统解析器把每个厂商的域名正向解析成 IP 集合。
+/// 阻塞调用，但仅低频（数分钟一次）于采样线程外使用；单个域名解析失败忽略。
+/// 返回 `(域名, 解析到的 IP 列表)`，便于上层重建 `VendorIpMap`。
+pub fn resolve_vendor_domains() -> Vec<(String, Vec<IpAddr>)> {
+    use std::net::ToSocketAddrs;
+    let mut out = Vec::new();
+    for (_, domains) in AI_VENDOR_DOMAINS {
+        for &domain in *domains {
+            // 用 443 端口触发解析；只关心返回的 IP，不真正连接。
+            let addrs: Vec<IpAddr> = (domain, 443_u16)
+                .to_socket_addrs()
+                .map(|iter| iter.map(|socket| socket.ip()).collect())
+                .unwrap_or_default();
+            if !addrs.is_empty() {
+                out.push(((*domain).to_string(), addrs));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
