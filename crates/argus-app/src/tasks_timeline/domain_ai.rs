@@ -7,22 +7,52 @@
 //!
 //! 隐私红线：域名表与 IP 集合可缓存，但连接 IP 不写入诊断日志。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 /// 主流 AI 服务厂商域名表。键为厂商展示名，值为该厂商的若干域名。
 /// 子域名自动覆盖（`chatgpt.com` 同时匹配 `api.chatgpt.com`）。
 pub const AI_VENDOR_DOMAINS: &[(&str, &[&str])] = &[
-    ("OpenAI", &["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"]),
-    ("Anthropic", &["claude.ai", "anthropic.com", "claudeusercontent.com"]),
-    ("Google Gemini", &["gemini.google.com", "generativelanguage.googleapis.com", "deepmind.com"]),
+    (
+        "OpenAI",
+        &[
+            "chatgpt.com",
+            "openai.com",
+            "oaistatic.com",
+            "oaiusercontent.com",
+        ],
+    ),
+    (
+        "Anthropic",
+        &["claude.ai", "anthropic.com", "claudeusercontent.com"],
+    ),
+    (
+        "Google Gemini",
+        &[
+            "gemini.google.com",
+            "generativelanguage.googleapis.com",
+            "deepmind.com",
+        ],
+    ),
     ("DeepSeek", &["chat.deepseek.com", "api.deepseek.com"]),
-    ("Doubao", &["doubao.com", "volcengine.com", "ark.cn-beijing.volces.com"]),
-    ("Qwen", &["tongyi.aliyun.com", "dashscope.aliyuncs.com", "qwen.ai"]),
-    ("Kimi", &["kimi.moonshot.cn", "platform.moonshot.cn", "moonshot.cn"]),
+    (
+        "Doubao",
+        &["doubao.com", "volcengine.com", "ark.cn-beijing.volces.com"],
+    ),
+    (
+        "Qwen",
+        &["tongyi.aliyun.com", "dashscope.aliyuncs.com", "qwen.ai"],
+    ),
+    (
+        "Kimi",
+        &["kimi.moonshot.cn", "platform.moonshot.cn", "moonshot.cn"],
+    ),
     ("Zhipu", &["chatglm.cn", "zhipuai.cn", "bigmodel.cn"]),
     ("Baidu", &["yiyan.baidu.com", "qianfan.baidubce.com"]),
-    ("Tencent Yuanbao", &["yuanbao.tencent.com", "hunyuan.tencent.com"]),
+    (
+        "Tencent Yuanbao",
+        &["yuanbao.tencent.com", "hunyuan.tencent.com"],
+    ),
     ("Mistral", &["mistral.ai", "api.mistral.ai"]),
     ("Perplexity", &["perplexity.ai", "api.perplexity.ai"]),
     ("xAI", &["x.ai", "grok.com", "api.x.ai"]),
@@ -30,10 +60,23 @@ pub const AI_VENDOR_DOMAINS: &[(&str, &[&str])] = &[
     ("Groq", &["groq.com", "api.groq.com"]),
     // ---- 以下为最初内置程序列表中、此前缺失域名的厂商 ----
     ("Antigravity", &["antigravity.google", "antigravity.com"]),
-    ("Cursor", &["cursor.com", "cursor.sh", "cursorapi.com", "anysphere.com"]),
-    ("Kiro", &["kiro.dev", "q.us-east-1.amazonaws.com", "q.eu-central-1.amazonaws.com"]),
+    (
+        "Cursor",
+        &["cursor.com", "cursor.sh", "cursorapi.com", "anysphere.com"],
+    ),
+    (
+        "Kiro",
+        &[
+            "kiro.dev",
+            "q.us-east-1.amazonaws.com",
+            "q.eu-central-1.amazonaws.com",
+        ],
+    ),
     ("Trae", &["trae.ai", "trae.com.cn"]),
-    ("Copilot", &["github.com", "githubcopilot.com", "copilot.microsoft.com"]),
+    (
+        "Copilot",
+        &["github.com", "githubcopilot.com", "copilot.microsoft.com"],
+    ),
     ("Chatbox", &["chatboxai.app", "chatboxai.com"]),
     ("Cherry Studio", &["cherry-ai.com", "cherrystudio.ai"]),
     ("Jan", &["jan.ai", "jan.xyz"]),
@@ -43,8 +86,6 @@ pub const AI_VENDOR_DOMAINS: &[(&str, &[&str])] = &[
     ("LM Studio", &["lmstudio.ai", "lmstudio.gg"]),
     ("Aider", &["aider.chat"]),
 ];
-
-
 
 /// 判断某域名是否属于某个 AI 厂商（按后缀匹配子域名）。
 /// 返回命中的厂商展示名，未命中返回 None。
@@ -62,17 +103,6 @@ pub fn vendor_for_domain(domain: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// 把解析得到的域名集合与厂商表匹配，返回命中的厂商名集合。
-pub fn vendors_for_resolved<'a>(domains: impl IntoIterator<Item = &'a str>) -> HashSet<&'static str> {
-    let mut out = HashSet::new();
-    for d in domains {
-        if let Some(vendor) = vendor_for_domain(d) {
-            out.insert(vendor);
-        }
-    }
-    out
 }
 
 /// 一个厂商的 IP 集合缓存。由解析层定时刷新。
@@ -207,7 +237,10 @@ mod tests {
         // 刚补充的 12 个厂商逐一验证域名能命中
         assert_eq!(vendor_for_domain("antigravity.google"), Some("Antigravity"));
         assert_eq!(vendor_for_domain("api.cursorapi.com"), Some("Cursor"));
-        assert_eq!(vendor_for_domain("runtime.us-east-1.kiro.dev"), Some("Kiro"));
+        assert_eq!(
+            vendor_for_domain("runtime.us-east-1.kiro.dev"),
+            Some("Kiro")
+        );
         assert_eq!(vendor_for_domain("trae.ai"), Some("Trae"));
         assert_eq!(vendor_for_domain("api.githubcopilot.com"), Some("Copilot"));
         assert_eq!(vendor_for_domain("chatboxai.app"), Some("Chatbox"));

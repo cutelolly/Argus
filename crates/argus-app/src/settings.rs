@@ -1493,6 +1493,7 @@ mod tests {
                 "desktopMonitor": {"locked": true},
                 "taskbarMonitor": {"style": "figures"},
                 "historyRecord": {"sensors": false},
+                "version": 1,
             })
         );
         // 省略的字段读回时为默认值，分组内部同样如此。
@@ -1537,11 +1538,13 @@ mod tests {
         let again = SettingsStore::load(path).get();
         assert_eq!(again.onboarding, 1);
         assert_eq!(again.language, Language::Locale(Locale::EnUs));
-        let names: Vec<String> = std::fs::read_dir(&directory)
+        // 原子写入把上一份有效快照留作 settings.json.bak 作为回滚目标。
+        let mut names: Vec<String> = std::fs::read_dir(&directory)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, vec!["settings.json"]);
+        names.sort();
+        assert_eq!(names, vec!["settings.json", "settings.json.bak"]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

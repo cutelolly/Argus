@@ -85,25 +85,18 @@ impl Paint<'_> {
     }
 
     fn fill(&mut self, points: &[Vec3], color: Hsla) {
-        let projected = self
-            .camera
-            .project_polygon(points, self.width, self.height);
+        let projected = self.camera.project_polygon(points, self.width, self.height);
         fill_polygon(self.window, self.origin, &projected, color);
     }
 
     fn stroke(&mut self, points: &[Vec3], width: f32, color: Hsla, close: bool) {
-        let projected = self
-            .camera
-            .project_polygon(points, self.width, self.height);
+        let projected = self.camera.project_polygon(points, self.width, self.height);
         stroke_polygon(self.window, self.origin, &projected, width, color, close);
     }
 
     /// Maps a (z, y) outline onto the plane `x`.
     fn plane(&self, x: f32, outline: &[(f32, f32)]) -> Vec<Vec3> {
-        outline
-            .iter()
-            .map(|&(z, y)| Vec3::new(x, y, z))
-            .collect()
+        outline.iter().map(|&(z, y)| Vec3::new(x, y, z)).collect()
     }
 
     fn fill_zy(&mut self, x: f32, outline: &[(f32, f32)], color: Hsla) {
@@ -179,11 +172,7 @@ impl Paint<'_> {
             // Counter-clockwise outline in (z, y): outward normal (nz, ny).
             let nz = dy / length;
             let ny = -dz / length;
-            let center = Vec3::new(
-                (x_front + x_back) * 0.5,
-                (y0 + y1) * 0.5,
-                (z0 + z1) * 0.5,
-            );
+            let center = Vec3::new((x_front + x_back) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
             let to_eye = self.eye - center;
             if nz * to_eye.z + ny * to_eye.y <= 0.0 {
                 continue;
@@ -294,14 +283,7 @@ fn rounded_rect_zy(
 }
 
 /// A regular polygon in (z, y), counter-clockwise from `rotation`.
-fn polygon_zy(
-    zc: f32,
-    yc: f32,
-    rz: f32,
-    ry: f32,
-    sides: usize,
-    rotation: f32,
-) -> Vec<(f32, f32)> {
+fn polygon_zy(zc: f32, yc: f32, rz: f32, ry: f32, sides: usize, rotation: f32) -> Vec<(f32, f32)> {
     (0..sides)
         .map(|index| {
             let angle = rotation + TAU * index as f32 / sides as f32;
@@ -439,16 +421,8 @@ fn paint_rj45(paint: &mut Paint<'_>) {
     // Two status LEDs at the upper corners of the shield face.
     let active = paint.visual.active || matches!(paint.visual.status, PartStatus::Busy);
     let link = matches!(paint.visual.status, PartStatus::Healthy | PartStatus::Busy);
-    let activity_color: Hsla = if active {
-        hex(0xf2b33d)
-    } else {
-        hex(0x4f4427)
-    };
-    let link_color: Hsla = if link {
-        hex(0x49c06a)
-    } else {
-        hex(0x243b2a)
-    };
+    let activity_color: Hsla = if active { hex(0xf2b33d) } else { hex(0x4f4427) };
+    let link_color: Hsla = if link { hex(0x49c06a) } else { hex(0x243b2a) };
     for (led, color) in [
         (
             rect_zy(
@@ -538,16 +512,19 @@ fn paint_display_port(paint: &mut Paint<'_>) {
         }
     }
     // A small embossed DP marker on the metal flange.
-    let marker = rect_zy(
-        z0 + w * 0.82,
-        z0 + w * 0.94,
-        y0 + h * 0.10,
-        y0 + h * 0.22,
-    );
+    let marker = rect_zy(z0 + w * 0.82, z0 + w * 0.94, y0 + h * 0.10, y0 + h * 0.22);
     paint.fill_zy(x_front, &marker, hex(0x2a2f37));
-    paint.stroke_zy(x_front, &marker, 0.5, detail_color(DetailColor::Gold).opacity(0.8));
+    paint.stroke_zy(
+        x_front,
+        &marker,
+        0.5,
+        detail_color(DetailColor::Gold).opacity(0.8),
+    );
     // Bevel highlight along the top edge.
-    let highlight = vec![(z0 + top_inset + w * 0.06, y1 - h * 0.06), (z1 - top_inset - w * 0.06, y1 - h * 0.06)];
+    let highlight = vec![
+        (z0 + top_inset + w * 0.06, y1 - h * 0.06),
+        (z1 - top_inset - w * 0.06, y1 - h * 0.06),
+    ];
     paint.stroke_zy(x_front, &highlight, 0.8, cap.opacity(0.55));
 }
 
@@ -672,7 +649,11 @@ fn paint_type_c(paint: &mut Paint<'_>) {
                 row_center - h * 0.018,
                 row_center + h * 0.018,
             );
-            paint.fill_zy(contact_x, &contact, detail_color(DetailColor::Gold).opacity(0.9));
+            paint.fill_zy(
+                contact_x,
+                &contact,
+                detail_color(DetailColor::Gold).opacity(0.9),
+            );
         }
     }
     // A bright metallic rim line around the stadium opening.
@@ -713,12 +694,7 @@ fn paint_usb_a(paint: &mut Paint<'_>, inner_color: u32) {
     let depth = (exposed * 0.62).max(0.08);
     paint.recess(&cavity, depth, hex(0x121418), hex(0x060709), (0.94, 0.88));
     // Coloured insulator tongue and its four gold contacts.
-    let tongue = rect_zy(
-        z0 + w * 0.15,
-        z1 - w * 0.15,
-        y0 + h * 0.22,
-        y0 + h * 0.48,
-    );
+    let tongue = rect_zy(z0 + w * 0.15, z1 - w * 0.15, y0 + h * 0.22, y0 + h * 0.48);
     let tongue_x = x_front + depth * 0.45;
     paint.fill_zy(tongue_x, &tongue, hex(inner_color));
     paint.stroke_zy(tongue_x, &tongue, 0.5, hex(0x0c0e12));
@@ -741,10 +717,17 @@ fn paint_usb_a(paint: &mut Paint<'_>, inner_color: u32) {
             y0 + h * 0.255,
             y0 + h * 0.40,
         );
-        paint.fill_zy(tongue_x - 0.002, &pin, detail_color(DetailColor::Gold).opacity(0.9));
+        paint.fill_zy(
+            tongue_x - 0.002,
+            &pin,
+            detail_color(DetailColor::Gold).opacity(0.9),
+        );
     }
     // Two retention dimples on the shell face edges.
-    for (z_edge, z_inner) in [(z0 + w * 0.03, z0 + w * 0.055), (z1 - w * 0.055, z1 - w * 0.03)] {
+    for (z_edge, z_inner) in [
+        (z0 + w * 0.03, z0 + w * 0.055),
+        (z1 - w * 0.055, z1 - w * 0.03),
+    ] {
         let tab = rect_zy(z_edge, z_inner, y0 + h * 0.34, y0 + h * 0.66);
         paint.fill_zy(x_front, &tab, shade(body, 0.55));
     }
@@ -781,15 +764,7 @@ fn paint_audio(paint: &mut Paint<'_>, ring_color: u32) {
     let metal_collar = shade(paint.base, 1.72);
     let metal_dark = shade(paint.base, 0.52);
     // Outer metallic ferrule.
-    paint.disc(
-        x_front,
-        cz,
-        cy,
-        r * 0.94,
-        r * 0.94,
-        24,
-        metal_collar,
-    );
+    paint.disc(x_front, cz, cy, r * 0.94, r * 0.94, 24, metal_collar);
     // Coloured plastic identification ring.
     let ring: Hsla = hex(ring_color);
     paint.disc(x_front, cz, cy, r * 0.80, r * 0.80, 22, ring);
@@ -972,7 +947,11 @@ mod tests {
         assert!(previous.is_finite());
         let circle = polygon_zy(0., 0., 0.4, 0.2, 24, 0.);
         assert_eq!(circle.len(), 24);
-        assert!(circle.iter().all(|&(z, y)| z.abs() <= 0.4001 && y.abs() <= 0.2001));
+        assert!(
+            circle
+                .iter()
+                .all(|&(z, y)| z.abs() <= 0.4001 && y.abs() <= 0.2001)
+        );
     }
 
     #[test]
@@ -983,6 +962,10 @@ mod tests {
         let inner = scale_outline(&rect, cz, cy, 0.5, 0.5);
         let (inner_cz, inner_cy) = outline_center(&inner);
         assert!((inner_cz).abs() < 1e-5 && (inner_cy).abs() < 1e-5);
-        assert!(inner.iter().all(|&(z, y)| z.abs() <= 1.0001 && y.abs() <= 0.5001));
+        assert!(
+            inner
+                .iter()
+                .all(|&(z, y)| z.abs() <= 1.0001 && y.abs() <= 0.5001)
+        );
     }
 }

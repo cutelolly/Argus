@@ -295,8 +295,7 @@ fn read_post_code(module: &Module) -> Option<u8> {
     // 采样两次，避免固件仍在输出早期 POST 码时数值瞬变。
     let first = read_port(module, POST_PORT)?;
     let second = read_port(module, POST_PORT)?;
-    (first != 0 || second != 0)
-        .then_some(first.max(second))
+    (first != 0 || second != 0).then_some(first.max(second))
 }
 
 /// 已支持的芯片；否则返回 `unknown` 中第一个其他芯片的 ID。这个 ID 本就是

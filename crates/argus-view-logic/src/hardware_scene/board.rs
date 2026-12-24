@@ -197,7 +197,9 @@ impl PartId {
             | PartId::FanHeader(_)
             | PartId::SataPower(_) => PartKind::Connector,
             PartId::CmosBattery | PartId::CrystalSound => PartKind::Chip,
-            PartId::AuraHeader(_) | PartId::FrontButtonCluster | PartId::DebugLed => PartKind::IoPort,
+            PartId::AuraHeader(_) | PartId::FrontButtonCluster | PartId::DebugLed => {
+                PartKind::IoPort
+            }
         }
     }
 }
@@ -1139,7 +1141,11 @@ pub fn layout(counts: &BoardCounts) -> Vec<PartShape> {
     // other and open outward at x negative.
     for index in 0..NIC_PORTS {
         let present = counts.nic_used(index);
-        let (y_center, anchor_y) = if index == 0 { (1.36, 1.86) } else { (0.54, 1.04) };
+        let (y_center, anchor_y) = if index == 0 {
+            (1.36, 1.86)
+        } else {
+            (0.54, 1.04)
+        };
         parts.push(PartShape {
             id: PartId::Nic(index),
             role: ColorRole::Nic,

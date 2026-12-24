@@ -373,7 +373,11 @@ fn format_hatch_span(ms: i64) -> String {
     } else if hours > 0 {
         tr!("format.uptime.hours", hours = hours, minutes = minutes)
     } else {
-        tr!("format.uptime.minutes", minutes = minutes, seconds = seconds % 60)
+        tr!(
+            "format.uptime.minutes",
+            minutes = minutes,
+            seconds = seconds % 60
+        )
     }
 }
 
@@ -407,12 +411,20 @@ fn hatch_span_lines(ms: i64) -> (String, String) {
     if days > 0 {
         (
             tr!("format.hatchDaysLine", days = days),
-            tr!("format.hatchHourMinuteLine", hours = hours, minutes = minutes),
+            tr!(
+                "format.hatchHourMinuteLine",
+                hours = hours,
+                minutes = minutes
+            ),
         )
     } else if hours > 0 {
         (
             String::new(),
-            tr!("format.hatchHourMinuteLine", hours = hours, minutes = minutes),
+            tr!(
+                "format.hatchHourMinuteLine",
+                hours = hours,
+                minutes = minutes
+            ),
         )
     } else {
         (
@@ -507,7 +519,10 @@ fn overall_slot_bounds(anchor: i64, slots: u32, slot: u32) -> (i64, i64) {
     let slot = slot.min(slots.saturating_sub(1));
     let end_age = i64::from(slots.saturating_sub(1).saturating_sub(slot)) * HOUR_MS;
     let start_age = end_age + HOUR_MS;
-    (anchor.saturating_sub(start_age), anchor.saturating_sub(end_age))
+    (
+        anchor.saturating_sub(start_age),
+        anchor.saturating_sub(end_age),
+    )
 }
 
 fn overall_slot_start_age(slots: u32, slot: u32) -> i64 {
@@ -1610,9 +1625,11 @@ impl Desktop {
             return;
         };
         let anchor = Self::live_anchor(overview);
-        let window =
-            TimeWindow::new(anchor.saturating_sub(start_age), anchor.saturating_sub(end_age))
-                .clamped_within(&overall);
+        let window = TimeWindow::new(
+            anchor.saturating_sub(start_age),
+            anchor.saturating_sub(end_age),
+        )
+        .clamped_within(&overall);
         self.tasks.timeline_start = Some(window.start_ms);
         self.tasks.timeline_end = Some(window.end_ms);
     }
@@ -1637,10 +1654,7 @@ impl Desktop {
     /// hour before the oldest record or more than an hour behind the latest
     /// time). In the outside style they are the times outside the dragged
     /// selection within the overall range; an empty side is not drawn.
-    pub(in crate::frontend) fn range_hatches(
-        &self,
-        overview: &TaskOverview,
-    ) -> RangeHatches {
+    pub(in crate::frontend) fn range_hatches(&self, overview: &TaskOverview) -> RangeHatches {
         let Some(overall) = self.overall_window(overview) else {
             return (None, None, None);
         };
@@ -1651,8 +1665,8 @@ impl Desktop {
         if self.tasks.hatch_outside {
             let left = (selected.start_ms > overall.start_ms)
                 .then_some((overall.start_ms, selected.start_ms));
-            let right = (selected.end_ms < overall.end_ms)
-                .then_some((selected.end_ms, overall.end_ms));
+            let right =
+                (selected.end_ms < overall.end_ms).then_some((selected.end_ms, overall.end_ms));
             return (left, right, None);
         }
         let latest = Self::latest_activity(overview);
@@ -2026,10 +2040,7 @@ impl Desktop {
     fn end_range_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.tasks.range_drag.take() {
             // A press that never moved the range must not interrupt following.
-            if drag.was_following
-                && !drag.moved
-                && self.tasks.range_follow_latest != Some(false)
-            {
+            if drag.was_following && !drag.moved && self.tasks.range_follow_latest != Some(false) {
                 self.tasks.follow_now = true;
             }
             cx.notify();
@@ -3548,13 +3559,7 @@ impl Desktop {
                     .get()
                     .zip(overall_row_bounds_reader.get())
                     .and_then(|(surface, row)| {
-                        self.overall_picker_popup(
-                            surface,
-                            row,
-                            directory_width,
-                            native_window,
-                            cx,
-                        )
+                        self.overall_picker_popup(surface, row, directory_width, native_window, cx)
                     }),
             )
             .children(self.follow_notice_popup(native_window, cx))
@@ -4468,10 +4473,7 @@ impl Desktop {
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.open_overall_picker(cx)))
                             .child(label("tasksTimeline.overallOpen"))
-                            .child(anchor_probe(
-                                "task-overall-range-open",
-                                anchors,
-                            ))
+                            .child(anchor_probe("task-overall-range-open", anchors))
                     }),
             )
             .child(
@@ -4488,67 +4490,65 @@ impl Desktop {
                     .line_height(px(10.))
                     .font_features(theme::tabular())
                     .whitespace_nowrap()
-                    .child(if let Some((start_date, start_time, end_date, end_time, span_text)) = overall_parts {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(8.))
-                                            .text_color(p.faint)
-                                            .child(start_date),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(p.ink.opacity(0.9))
-                                            .child(start_time),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_color(p.faint)
-                                            .child("→"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(8.))
-                                            .text_color(p.accent)
-                                            .child(span_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(theme::font(8.))
-                                            .text_color(p.faint)
-                                            .child(end_date),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(p.ink.opacity(0.9))
-                                            .child(end_time),
-                                    ),
-                            )
-                            .into_any_element()
-                    } else {
-                        div().child(label("tasksTimeline.overallUnset")).into_any_element()
-                    })
+                    .child(
+                        if let Some((start_date, start_time, end_date, end_time, span_text)) =
+                            overall_parts
+                        {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_start()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(8.))
+                                                .text_color(p.faint)
+                                                .child(start_date),
+                                        )
+                                        .child(
+                                            div().text_color(p.ink.opacity(0.9)).child(start_time),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(div().text_color(p.faint).child("→"))
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(8.))
+                                                .text_color(p.accent)
+                                                .child(span_text),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(theme::font(8.))
+                                                .text_color(p.faint)
+                                                .child(end_date),
+                                        )
+                                        .child(
+                                            div().text_color(p.ink.opacity(0.9)).child(end_time),
+                                        ),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .child(label("tasksTimeline.overallUnset"))
+                                .into_any_element()
+                        },
+                    )
                     .child(anchor_probe(
                         "task-overall-range-text",
                         self.nav.anchors.clone(),
@@ -5060,15 +5060,14 @@ impl Desktop {
         let overview = self.held.task_overview.get().cloned().unwrap_or_default();
         let slots = overall_slot_count(self.recorded_days());
         let anchor = Self::live_anchor(&overview);
-        let (start_age, end_age) = self.overall_window(&overview).map_or(
-            (24 * HOUR_MS, 0),
-            |window| {
-                (
-                    anchor.saturating_sub(window.start_ms).max(0),
-                    anchor.saturating_sub(window.end_ms).max(0),
-                )
-            },
-        );
+        let (start_age, end_age) =
+            self.overall_window(&overview)
+                .map_or((24 * HOUR_MS, 0), |window| {
+                    (
+                        anchor.saturating_sub(window.start_ms).max(0),
+                        anchor.saturating_sub(window.end_ms).max(0),
+                    )
+                });
         // Long horizons (many days) hide the day/hour grid behind scrolling;
         // let the user pick a centre time first, then choose days/hours
         // relative to that centre. The centre defaults to the midpoint of the
@@ -5185,8 +5184,8 @@ impl Desktop {
 
     fn reset_follow_24h(&mut self, overview: &TaskOverview, cx: &mut Context<Self>) {
         const DAY_MS: i64 = 24 * HOUR_MS;
-        let span = Self::full_task_window(overview)
-            .map_or(DAY_MS, |full| full.span_ms().min(DAY_MS));
+        let span =
+            Self::full_task_window(overview).map_or(DAY_MS, |full| full.span_ms().min(DAY_MS));
         let anchor = Self::live_anchor(overview);
         self.tasks.overall_offsets = Some((DAY_MS, 0));
         self.tasks.selected_offsets = Some((span, 0));
@@ -5224,8 +5223,7 @@ impl Desktop {
             .timeline_start
             .or_else(|| Self::full_task_window(overview).map(|w| w.start_ms))
             .unwrap_or(anchor.saturating_sub(24 * HOUR_MS));
-        self.tasks.selected_offsets =
-            Some((anchor.saturating_sub(left_ms), 0));
+        self.tasks.selected_offsets = Some((anchor.saturating_sub(left_ms), 0));
         self.tasks.follow_now = true;
         self.tasks.range_mode = TaskRangeMode::Manual;
         self.tasks.follow_detached = false;
@@ -5270,7 +5268,8 @@ impl Desktop {
             RangeEnd::End => end_slot,
         };
         let target_day = target_slot.map_or(days, |slot| slot / 24 + 1);
-        let preview_start = start_slot.map(|slot| overall_slot_bounds(effective_anchor, slots, slot).0);
+        let preview_start =
+            start_slot.map(|slot| overall_slot_bounds(effective_anchor, slots, slot).0);
         let preview_end = end_slot.map(|slot| overall_slot_bounds(effective_anchor, slots, slot).1);
         let unset = label("tasksTimeline.overallUnset");
         let start_label = preview_start.map_or_else(|| unset.clone(), format_local_seconds);
@@ -5298,32 +5297,34 @@ impl Desktop {
             .tasks
             .overall_picker_month
             .unwrap_or((centre_year, centre_month));
-        let month_nav =
-            |label_text: &'static str, anchor_id: &'static str, delta: i32, cx: &mut Context<Self>| {
-                div()
-                    .id(anchor_id)
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(p.stroke)
-                    .bg(p.control_face)
-                    .text_size(theme::font(11.))
-                    .text_color(p.muted)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
-                    .child(label_text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let (year, month) = this
-                            .tasks
-                            .overall_picker_month
-                            .unwrap_or((display_year, display_month));
-                        this.tasks.overall_picker_month = Some(shift_month(year, month, delta));
-                        cx.notify();
-                    }))
-            };
+        let month_nav = |label_text: &'static str,
+                         anchor_id: &'static str,
+                         delta: i32,
+                         cx: &mut Context<Self>| {
+            div()
+                .id(anchor_id)
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.control_face)
+                .text_size(theme::font(11.))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.control_hover).text_color(p.ink))
+                .child(label_text)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let (year, month) = this
+                        .tasks
+                        .overall_picker_month
+                        .unwrap_or((display_year, display_month));
+                    this.tasks.overall_picker_month = Some(shift_month(year, month, delta));
+                    cx.notify();
+                }))
+        };
         let month_row = div()
             .flex()
             .flex_row()
@@ -5351,7 +5352,11 @@ impl Desktop {
                 .py(px(4.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if active { p.accent.opacity(0.85) } else { p.stroke })
+                .border_color(if active {
+                    p.accent.opacity(0.85)
+                } else {
+                    p.stroke
+                })
                 .bg(if active {
                     p.accent.opacity(0.18)
                 } else {
@@ -5427,10 +5432,18 @@ impl Desktop {
                 1,
             )
             .ok()?;
-            let month_ms = first_of_month.with_hms(0, 0, 0).ok()?.assume_utc().unix_timestamp()
+            let month_ms = first_of_month
+                .with_hms(0, 0, 0)
+                .ok()?
+                .assume_utc()
+                .unix_timestamp()
                 * 1000;
             let offset_hours = (centre_idx - month_ms.div_euclid(HOUR_MS)) / 24;
-            Some(slots.saturating_sub(offset_hours.max(0) as u32).saturating_sub(1))
+            Some(
+                slots
+                    .saturating_sub(offset_hours.max(0) as u32)
+                    .saturating_sub(1),
+            )
         } else {
             None
         };
@@ -5504,10 +5517,10 @@ impl Desktop {
                             RangeEnd::Start => this.tasks.overall_picker_start,
                             RangeEnd::End => this.tasks.overall_picker_end,
                         };
-                        let hour = current.map_or(
-                            if target == RangeEnd::Start { 1 } else { 24 },
-                            |slot| slot % 24 + 1,
-                        );
+                        let hour = current
+                            .map_or(if target == RangeEnd::Start { 1 } else { 24 }, |slot| {
+                                slot % 24 + 1
+                            });
                         let next = day_slot * 24 + (hour - 1);
                         match target {
                             RangeEnd::Start => this.tasks.overall_picker_start = Some(next),
@@ -5585,8 +5598,8 @@ impl Desktop {
         let popup_width = 360.;
         let row_left = f32::from(row.left());
         let viewport_width = f32::from(viewport.width);
-        let left = (row_left + directory_width + 4.)
-            .clamp(0., (viewport_width - popup_width).max(0.));
+        let left =
+            (row_left + directory_width + 4.).clamp(0., (viewport_width - popup_width).max(0.));
         let popup_height = 380.;
         let top = (f32::from(row.bottom()) - 4.)
             .min((f32::from(viewport.height) - popup_height).max(0.))
@@ -5681,16 +5694,13 @@ impl Desktop {
                     .border_1()
                     .border_color(p.stroke)
                     .bg(p.chart_surface.opacity(0.75))
-                    .child(
-                        div()
-                            .text_size(theme::font(9.5))
-                            .text_color(p.faint)
-                            .child(if long_horizon {
-                                label("tasksTimeline.overallMonthTitle")
-                            } else {
-                                label("tasksTimeline.overallDaysTitle")
-                            }),
-                    )
+                    .child(div().text_size(theme::font(9.5)).text_color(p.faint).child(
+                        if long_horizon {
+                            label("tasksTimeline.overallMonthTitle")
+                        } else {
+                            label("tasksTimeline.overallDaysTitle")
+                        },
+                    ))
                     .child(day_grid)
                     .when(!long_horizon, |column| {
                         column.child(
@@ -5772,10 +5782,7 @@ impl Desktop {
                         }),
                     )),
             )
-            .child(anchor_probe(
-                "task-overall-popup",
-                self.nav.anchors.clone(),
-            ));
+            .child(anchor_probe("task-overall-popup", self.nav.anchors.clone()));
         let layer = div()
             .id("task-overall-picker-layer")
             .relative()
@@ -5801,7 +5808,11 @@ impl Desktop {
         )
     }
 
-    fn follow_notice_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn follow_notice_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.tasks.follow_notice {
             return None;
         }
@@ -5880,10 +5891,7 @@ impl Desktop {
                         }),
                     )),
             )
-            .child(anchor_probe(
-                "task-follow-notice",
-                self.nav.anchors.clone(),
-            ));
+            .child(anchor_probe("task-follow-notice", self.nav.anchors.clone()));
         let scrim = theme::token("scrim", p.dark);
         let layer = div()
             .id("task-follow-notice-layer")
@@ -5914,7 +5922,11 @@ impl Desktop {
     }
 
     /// "可识别程序列表"弹窗：展示所有内置 AI 程序，按分类分组。
-    fn recognized_programs_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn recognized_programs_popup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.tasks.show_recognized_programs {
             return None;
         }
@@ -5925,28 +5937,27 @@ impl Desktop {
         let programs = argus_app::tasks_timeline::recognized_programs();
         let coding: Vec<_> = programs.iter().filter(|(_, c)| *c == "coding").collect();
         let agent: Vec<_> = programs.iter().filter(|(_, c)| *c == "agent").collect();
-        let conversation: Vec<_> = programs.iter().filter(|(_, c)| *c == "conversation").collect();
+        let conversation: Vec<_> = programs
+            .iter()
+            .filter(|(_, c)| *c == "conversation")
+            .collect();
 
         // 分组渲染
-        let group = |title: SharedString, items: &Vec<&(String, &str)>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(theme::font(11.5))
-                        .font_weight(theme::LABEL_WEIGHT)
-                        .text_color(p.faint)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(items.iter().map(|(name, _)| {
+        let group =
+            |title: SharedString, items: &Vec<&(String, &str)>| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(theme::font(11.5))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .text_color(p.faint)
+                            .child(title),
+                    )
+                    .child(div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                        items.iter().map(|(name, _)| {
                             div()
                                 .px(px(8.))
                                 .py(px(3.))
@@ -5955,9 +5966,9 @@ impl Desktop {
                                 .text_size(theme::font(11.))
                                 .text_color(p.muted)
                                 .child(name.clone())
-                        })),
-                )
-        };
+                        }),
+                    ))
+            };
 
         let panel = div()
             .id("task-recognized-programs")
@@ -5994,17 +6005,20 @@ impl Desktop {
                     .text_color(p.faint)
                     .child(label("tasksTimeline.recognizedProgramsHint")),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children([
-                        group(SharedString::from(label("tasksTimeline.categoryCoding")), &coding),
-                        group(SharedString::from(label("tasksTimeline.categoryAgent")), &agent),
-                        group(SharedString::from(label("tasksTimeline.categoryConversation")), &conversation),
-                    ]),
-            )
+            .child(div().flex().flex_col().gap(px(10.)).children([
+                group(
+                    SharedString::from(label("tasksTimeline.categoryCoding")),
+                    &coding,
+                ),
+                group(
+                    SharedString::from(label("tasksTimeline.categoryAgent")),
+                    &agent,
+                ),
+                group(
+                    SharedString::from(label("tasksTimeline.categoryConversation")),
+                    &conversation,
+                ),
+            ]))
             .child(
                 div()
                     .flex()
@@ -6178,8 +6192,7 @@ impl Desktop {
                             .clamped_within(&full);
                         this.tasks.timeline_start = Some(current.start_ms);
                         this.tasks.timeline_end = Some(current.end_ms);
-                        this.tasks.follow_detached =
-                            current.end_ms < full.end_ms.saturating_sub(1);
+                        this.tasks.follow_detached = current.end_ms < full.end_ms.saturating_sub(1);
                     }
                     this.tasks.range_mode = TaskRangeMode::Manual;
                     this.tasks.follow_now = false;

@@ -179,10 +179,7 @@ impl Render for DragGhost {
     }
 }
 
-pub(super) fn chart_manager(
-    desktop: &Desktop,
-    cx: &mut Context<Desktop>,
-) -> AnyElement {
+pub(super) fn chart_manager(desktop: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     use argus_view_logic::task_charts::TaskMetric;
     let p = desktop.nav.palette;
     let prefs = desktop.tasks.chart_prefs.clone().unwrap_or_default();

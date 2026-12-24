@@ -200,7 +200,10 @@ mod tests {
         assert!(built_in_ai(&row("Trae CN.exe", None)));
         // VS Code 自带 Copilot 聊天面板，因此被识别。
         assert!(built_in_ai(&row("Code.exe", None)));
-        assert_eq!(category(&row("Code.exe", None), false), TaskCategory::Coding);
+        assert_eq!(
+            category(&row("Code.exe", None), false),
+            TaskCategory::Coding
+        );
         // JetBrains 的 IDE 自带 AI Assistant 面板。
         assert!(built_in_ai(&row("idea64.exe", None)));
         assert!(built_in_ai(&row("pycharm64.exe", None)));
@@ -220,8 +223,14 @@ mod tests {
         assert!(built_in_ai(&row("opencode-desktop.exe", None)));
         assert!(built_in_ai(&row("opencode-cli.exe", None)));
         assert!(built_in_ai(&row("opencode-pty.exe", None)));
-        assert_eq!(category(&row("opencode-desktop.exe", None), false), TaskCategory::Coding);
-        assert_eq!(category(&row("opencode-cli.exe", None), false), TaskCategory::Conversation);
+        assert_eq!(
+            category(&row("opencode-desktop.exe", None), false),
+            TaskCategory::Coding
+        );
+        assert_eq!(
+            category(&row("opencode-cli.exe", None), false),
+            TaskCategory::Conversation
+        );
     }
 
     #[test]

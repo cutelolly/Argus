@@ -1,8 +1,8 @@
 //! Painting the 3D vector motherboard: projected boxes with shaded faces,
 //! status glow, part decorations, label leaders and the readings shown in
 //! the part detail card.
+use super::rear_io::{RearIo, paint_rear_io};
 use super::*;
-use super::rear_io::{paint_rear_io, RearIo};
 use argus_core::hardware::BoardMetricKind;
 use argus_core::tr;
 use argus_view_logic::hardware_scene::binding::{board_counts, part_visuals};
@@ -122,7 +122,10 @@ pub(super) fn readings_from_snapshot(snapshot: &argus_core::Snapshot) -> SceneRe
                 tx: nic.tx,
             })
             .collect(),
-        post_code: hardware.cpu_sensors.as_ref().and_then(|sensors| sensors.post_code),
+        post_code: hardware
+            .cpu_sensors
+            .as_ref()
+            .and_then(|sensors| sensors.post_code),
     }
 }
 
@@ -951,14 +954,7 @@ fn paint_deco(
                 let v = 0.08 + t as f32 * 0.054;
                 let line = [bilinear(&rear, 0.06, v), bilinear(&rear, 0.94, v)];
                 let alpha = if t % 2 == 0 { 0.09 } else { 0.05 };
-                stroke_polygon(
-                    window,
-                    origin,
-                    &line,
-                    0.4,
-                    ink.opacity(alpha),
-                    false,
-                );
+                stroke_polygon(window, origin, &line, 0.4, ink.opacity(alpha), false);
             }
             // Vertical ProArt gold logo strip along the left edge of the plate.
             let gold = detail_color(DetailColor::Gold);
@@ -3322,133 +3318,135 @@ pub(super) fn paint_scene(
                         palette,
                     );
                 } else {
-                let mut side_x_color = if chassis {
-                    shade(color, 0.82)
-                } else if eye.x > center.x {
-                    shade(color, 0.58)
-                } else {
-                    shade(color, 0.72)
-                };
-                let mut side_z_color = if chassis {
-                    shade(color, 0.76)
-                } else if eye.z > center.z {
-                    shade(color, 0.7)
-                } else {
-                    shade(color, 0.56)
-                };
-                match style {
-                    Some(SurfaceStyle::Glass) => {
-                        side_x_color = Hsla {
-                            a: 0.42,
-                            ..side_x_color
-                        };
-                        side_z_color = Hsla {
-                            a: 0.42,
-                            ..side_z_color
-                        };
+                    let mut side_x_color = if chassis {
+                        shade(color, 0.82)
+                    } else if eye.x > center.x {
+                        shade(color, 0.58)
+                    } else {
+                        shade(color, 0.72)
+                    };
+                    let mut side_z_color = if chassis {
+                        shade(color, 0.76)
+                    } else if eye.z > center.z {
+                        shade(color, 0.7)
+                    } else {
+                        shade(color, 0.56)
+                    };
+                    match style {
+                        Some(SurfaceStyle::Glass) => {
+                            side_x_color = Hsla {
+                                a: 0.42,
+                                ..side_x_color
+                            };
+                            side_z_color = Hsla {
+                                a: 0.42,
+                                ..side_z_color
+                            };
+                        }
+                        Some(SurfaceStyle::Wireframe) => {
+                            side_x_color = color.opacity(0.06);
+                            side_z_color = color.opacity(0.06);
+                        }
+                        _ => {}
                     }
-                    Some(SurfaceStyle::Wireframe) => {
-                        side_x_color = color.opacity(0.06);
-                        side_z_color = color.opacity(0.06);
+                    // Side faces: the two facing the camera.
+                    if eye.x > center.x {
+                        fill_polygon(
+                            window,
+                            origin,
+                            &face_polygon(camera, &corners, [1, 2, 6, 5], width, height),
+                            side_x_color,
+                        );
+                    } else {
+                        fill_polygon(
+                            window,
+                            origin,
+                            &face_polygon(camera, &corners, [0, 4, 7, 3], width, height),
+                            side_x_color,
+                        );
                     }
-                    _ => {}
-                }
-                // Side faces: the two facing the camera.
-                if eye.x > center.x {
-                    fill_polygon(
-                        window,
-                        origin,
-                        &face_polygon(camera, &corners, [1, 2, 6, 5], width, height),
-                        side_x_color,
-                    );
-                } else {
-                    fill_polygon(
-                        window,
-                        origin,
-                        &face_polygon(camera, &corners, [0, 4, 7, 3], width, height),
-                        side_x_color,
-                    );
-                }
-                if eye.z > center.z {
-                    fill_polygon(
-                        window,
-                        origin,
-                        &face_polygon(camera, &corners, [3, 7, 6, 2], width, height),
-                        side_z_color,
-                    );
-                } else {
-                    fill_polygon(
-                        window,
-                        origin,
-                        &face_polygon(camera, &corners, [0, 1, 5, 4], width, height),
-                        side_z_color,
-                    );
-                }
-                let top_color = match style {
-                    Some(SurfaceStyle::Glass) => color.opacity(0.55),
-                    Some(SurfaceStyle::Wireframe) => color.opacity(0.12),
-                    Some(SurfaceStyle::Emissive) => color.opacity(0.96),
-                    _ if chassis || visual.status != PartStatus::Unknown => color,
-                    _ => color.opacity(0.9),
-                };
-                fill_polygon(window, origin, &top, top_color);
-                // A thin outline keeps a part readable on a light theme and
-                // when a thin board is seen at a low pitch.
-                let outline_color = match style {
-                    Some(SurfaceStyle::Metal) => {
-                        detail_color(DetailColor::MetalLight).opacity(0.45)
+                    if eye.z > center.z {
+                        fill_polygon(
+                            window,
+                            origin,
+                            &face_polygon(camera, &corners, [3, 7, 6, 2], width, height),
+                            side_z_color,
+                        );
+                    } else {
+                        fill_polygon(
+                            window,
+                            origin,
+                            &face_polygon(camera, &corners, [0, 1, 5, 4], width, height),
+                            side_z_color,
+                        );
                     }
-                    Some(SurfaceStyle::Glass) => {
-                        detail_color(DetailColor::MetalLight).opacity(0.65)
+                    let top_color = match style {
+                        Some(SurfaceStyle::Glass) => color.opacity(0.55),
+                        Some(SurfaceStyle::Wireframe) => color.opacity(0.12),
+                        Some(SurfaceStyle::Emissive) => color.opacity(0.96),
+                        _ if chassis || visual.status != PartStatus::Unknown => color,
+                        _ => color.opacity(0.9),
+                    };
+                    fill_polygon(window, origin, &top, top_color);
+                    // A thin outline keeps a part readable on a light theme and
+                    // when a thin board is seen at a low pitch.
+                    let outline_color = match style {
+                        Some(SurfaceStyle::Metal) => {
+                            detail_color(DetailColor::MetalLight).opacity(0.45)
+                        }
+                        Some(SurfaceStyle::Glass) => {
+                            detail_color(DetailColor::MetalLight).opacity(0.65)
+                        }
+                        Some(SurfaceStyle::Wireframe) => color.opacity(0.95),
+                        Some(SurfaceStyle::Emissive) => color.opacity(0.95),
+                        _ => palette.stroke_strong.opacity(0.3),
+                    };
+                    let outline_width = match style {
+                        Some(SurfaceStyle::Wireframe) | Some(SurfaceStyle::Emissive) => 1.5,
+                        _ => 1.,
+                    };
+                    stroke_polygon(window, origin, &top, outline_width, outline_color, true);
+                    if model.form != DeviceForm::Board
+                        && matches!(
+                            deco,
+                            PartDeco::Laptop
+                                | PartDeco::MacBook
+                                | PartDeco::SurfaceBook
+                                | PartDeco::Tablet
+                        )
+                    {
+                        paint_portable_box(
+                            window, origin, camera, width, height, &volume, eye, deco,
+                        );
+                    } else if let Some(quad) = top_quad
+                        && (matches!(deco, PartDeco::Fins { .. } | PartDeco::ProArtVrm)
+                            || top_boxes.get(&part) == Some(&volume))
+                    {
+                        paint_deco(
+                            window, origin, &quad, &volume, deco, palette, &visual, camera, width,
+                            height,
+                        );
                     }
-                    Some(SurfaceStyle::Wireframe) => color.opacity(0.95),
-                    Some(SurfaceStyle::Emissive) => color.opacity(0.95),
-                    _ => palette.stroke_strong.opacity(0.3),
-                };
-                let outline_width = match style {
-                    Some(SurfaceStyle::Wireframe) | Some(SurfaceStyle::Emissive) => 1.5,
-                    _ => 1.,
-                };
-                stroke_polygon(window, origin, &top, outline_width, outline_color, true);
-                if model.form != DeviceForm::Board
-                    && matches!(
-                        deco,
-                        PartDeco::Laptop
-                            | PartDeco::MacBook
-                            | PartDeco::SurfaceBook
-                            | PartDeco::Tablet
-                    )
-                {
-                    paint_portable_box(window, origin, camera, width, height, &volume, eye, deco);
-                } else if let Some(quad) = top_quad
-                    && (matches!(deco, PartDeco::Fins { .. } | PartDeco::ProArtVrm)
-                        || top_boxes.get(&part) == Some(&volume))
-                {
-                    paint_deco(
-                        window, origin, &quad, &volume, deco, palette, &visual, camera, width,
-                        height,
-                    );
-                }
-                if matches!(part, PartId::Gpu(_))
-                    && top_boxes.get(&part).is_some_and(|top| top != &volume)
-                    && let Some(quad) = top_quad
-                {
-                    paint_deco(
-                        window,
-                        origin,
-                        &quad,
-                        &volume,
-                        PartDeco::PcieSlot {
-                            dark_slot: matches!(part, PartId::Gpu(0)),
-                            with_armour: false,
-                        },
-                        palette,
-                        &visual,
-                        camera,
-                        width,
-                        height,
-                    );
-                }
+                    if matches!(part, PartId::Gpu(_))
+                        && top_boxes.get(&part).is_some_and(|top| top != &volume)
+                        && let Some(quad) = top_quad
+                    {
+                        paint_deco(
+                            window,
+                            origin,
+                            &quad,
+                            &volume,
+                            PartDeco::PcieSlot {
+                                dark_slot: matches!(part, PartId::Gpu(0)),
+                                with_armour: false,
+                            },
+                            palette,
+                            &visual,
+                            camera,
+                            width,
+                            height,
+                        );
+                    }
                 }
                 if rear_io.is_none()
                     && matches!(
@@ -3480,14 +3478,7 @@ pub(super) fn paint_scene(
                 // problem range is readable directly on the board.
                 if part == PartId::DebugLed && model.form == DeviceForm::Board {
                     paint_debug_leds(
-                        window,
-                        origin,
-                        camera,
-                        width,
-                        height,
-                        &volume,
-                        model,
-                        palette,
+                        window, origin, camera, width, height, &volume, model, palette,
                     );
                 }
                 let outline: &[ScreenPoint] = top_quad
@@ -3799,8 +3790,7 @@ pub(super) fn part_readings(
         // checkpoint belongs to. Without a real code it explains the range
         // each lamp covers.
         PartId::DebugLed => {
-            let post_code = sensors
-                .and_then(|sensors| sensors.post_code);
+            let post_code = sensors.and_then(|sensors| sensors.post_code);
             match post_code {
                 Some(code) => Some(format!(
                     "POST {code:02X} · {}",

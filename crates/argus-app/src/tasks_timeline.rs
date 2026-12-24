@@ -22,7 +22,7 @@ mod domain_ai;
 mod integrity;
 
 pub use detect::recognized_programs;
-pub use domain_ai::{vendor_for_domain, VendorIpMap};
+pub use domain_ai::{VendorIpMap, vendor_for_domain};
 
 use integrity::{IntegrityBlock, IntegrityStatus};
 
@@ -560,7 +560,10 @@ struct SeriesRunRef<'a> {
 
 /// 用来判断某任务的曲线自上次保存后是否发生变化。
 type CurveSignature = (usize, Option<i64>, Vec<(u32, i64, usize, Option<i64>)>);
-type ChunkSignature = (Vec<(usize, Option<i64>)>, Vec<(u32, i64, usize, Option<i64>)>);
+type ChunkSignature = (
+    Vec<(usize, Option<i64>)>,
+    Vec<(u32, i64, usize, Option<i64>)>,
+);
 
 #[derive(Clone, PartialEq)]
 struct SavedChunkState {
@@ -2091,8 +2094,10 @@ impl TaskTimeline {
             .unwrap_or(true);
         if stale {
             let resolved = self.vendor_traffic.resolve_vendor_domains();
-            let wire: Vec<(&str, Vec<std::net::IpAddr>)> =
-                resolved.iter().map(|(d, ips)| (d.as_str(), ips.clone())).collect();
+            let wire: Vec<(&str, Vec<std::net::IpAddr>)> = resolved
+                .iter()
+                .map(|(d, ips)| (d.as_str(), ips.clone()))
+                .collect();
             self.vendor_ips.rebuild(&wire);
             self.last_dns_refresh = Some(Instant::now());
         }
@@ -2127,7 +2132,8 @@ impl TaskTimeline {
             let already = self.store.tasks.iter().any(|task| {
                 task.status == TaskStatus::Active
                     && task.origin == TaskOrigin::Automatic
-                    && task.processes
+                    && task
+                        .processes
                         .iter()
                         .any(|p| p.pid == key.pid && p.create_time == key.create_time)
             });
@@ -2298,10 +2304,7 @@ impl TaskTimeline {
         let live_files = curves_result?;
         metadata_result?;
         if let Err(error) = self.retire_stale_curve_files(&path, &live_files) {
-            argus_core::diagnostics::warn(
-                "task timeline",
-                format!("旧曲线分片归档失败: {error}"),
-            );
+            argus_core::diagnostics::warn("task timeline", format!("旧曲线分片归档失败: {error}"));
         }
         self.dirty = false;
         Ok(())
@@ -2384,16 +2387,16 @@ impl TaskTimeline {
         for (id, samples, process_samples, overall) in curves {
             live_ids.insert(*id);
             let saved = self.saved_curves.get(id).cloned();
-            if let Some(saved) = saved.as_ref() {
-                if &saved.overall == overall {
-                    for index in 0..saved.chunks.len() {
-                        let file_name = curve_file_name(*id, index);
-                        if dir.join(&file_name).exists() {
-                            live_files.insert(file_name);
-                        }
+            if let Some(saved) = saved.as_ref()
+                && &saved.overall == overall
+            {
+                for index in 0..saved.chunks.len() {
+                    let file_name = curve_file_name(*id, index);
+                    if dir.join(&file_name).exists() {
+                        live_files.insert(file_name);
                     }
-                    continue;
                 }
+                continue;
             }
             let plans = build_curve_chunks(samples, process_samples);
             let previous_chunks = saved
@@ -2449,8 +2452,7 @@ impl TaskTimeline {
                         format!("任务曲线分片超过大小上限：{} 字节", bytes.len()),
                     ));
                 }
-                let temporary =
-                    curve_path.with_extension(format!("tmp-{}", std::process::id()));
+                let temporary = curve_path.with_extension(format!("tmp-{}", std::process::id()));
                 std::fs::write(&temporary, &bytes)?;
                 std::fs::rename(&temporary, &curve_path)?;
                 let signed = integrity_block.is_some();
@@ -2510,22 +2512,21 @@ impl TaskTimeline {
                 }
             }
         }
-        if old_dir.exists() {
-            if let Ok(entries) = std::fs::read_dir(&old_dir) {
-                for entry in entries.flatten() {
-                    let expired = entry
-                        .metadata()
-                        .ok()
-                        .and_then(|meta| meta.modified().ok())
-                        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|duration| {
-                            now.saturating_sub(duration.as_millis() as i64)
-                                > CURVE_OLD_RETENTION_MS
-                        })
-                        .unwrap_or(false);
-                    if expired {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
+        if old_dir.exists()
+            && let Ok(entries) = std::fs::read_dir(&old_dir)
+        {
+            for entry in entries.flatten() {
+                let expired = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| {
+                        now.saturating_sub(duration.as_millis() as i64) > CURVE_OLD_RETENTION_MS
+                    })
+                    .unwrap_or(false);
+                if expired {
+                    let _ = std::fs::remove_file(entry.path());
                 }
             }
         }
@@ -2901,6 +2902,8 @@ mod tests {
         }
     }
 
+    // TaskTimeline 字段全部私有，无法用结构体字面量初始化，只能默认值后赋值。
+    #[allow(clippy::field_reassign_with_default)]
     fn mock_timeline(mock: MockTraffic) -> TaskTimeline {
         let mut timeline = TaskTimeline::default();
         timeline.vendor_traffic = Box::new(mock);
@@ -3713,11 +3716,9 @@ mod tests {
         timeline.observe(&snap);
 
         // 应有一个自动任务，标题为 OpenAI，分类为 Conversation。
-        let task = timeline
-            .store
-            .tasks
-            .iter()
-            .find(|t| t.origin == TaskOrigin::Automatic && t.category == TaskCategory::Conversation);
+        let task = timeline.store.tasks.iter().find(|t| {
+            t.origin == TaskOrigin::Automatic && t.category == TaskCategory::Conversation
+        });
         assert!(task.is_some(), "应创建自动 OpenAI 任务");
         assert_eq!(task.unwrap().title, "OpenAI");
     }

@@ -935,31 +935,34 @@ fn hardware_center_answers_readings_without_serials_or_network_addresses() {
     cpu.cores = 8;
     cpu.l1 = 512 * 1024;
     snapshot.hardware.cpu = Arc::new(cpu);
-    let mut memory = MemoryInfo::default();
-    memory.installed = 16 << 30;
-    memory.slots = vec![MemorySlot {
-        populated: true,
-        capacity: Some(8 << 30),
-        speed: Some(5600),
-        ..Default::default()
-    }];
-    snapshot.hardware.memory = Arc::new(memory);
-    let mut sensors = argus_core::hardware::CpuSensors::default();
-    sensors.package_celsius = Some(55.);
-    snapshot.hardware.cpu_sensors = Some(sensors);
-    let mut battery = BatteryStats::default();
-    battery.info = Arc::new(BatteryInfo {
-        id: r"\\.\BATTERY\SECRET-ID".into(),
-        name: "Contoso Battery".into(),
-        serial: "SECRET-SERIAL".into(),
-        manufacturer: "Contoso".into(),
-        chemistry: "LION".into(),
-        designed_capacity: Some(50_000),
-        full_capacity: Some(45_000),
+    snapshot.hardware.memory = Arc::new(MemoryInfo {
+        installed: 16 << 30,
+        slots: vec![MemorySlot {
+            populated: true,
+            capacity: Some(8 << 30),
+            speed: Some(5600),
+            ..Default::default()
+        }],
         ..Default::default()
     });
-    battery.percent = 80.;
-    snapshot.hardware.batteries = vec![battery];
+    snapshot.hardware.cpu_sensors = Some(argus_core::hardware::CpuSensors {
+        package_celsius: Some(55.),
+        ..Default::default()
+    });
+    snapshot.hardware.batteries = vec![BatteryStats {
+        info: Arc::new(BatteryInfo {
+            id: r"\\.\BATTERY\SECRET-ID".into(),
+            name: "Contoso Battery".into(),
+            serial: "SECRET-SERIAL".into(),
+            manufacturer: "Contoso".into(),
+            chemistry: "LION".into(),
+            designed_capacity: Some(50_000),
+            full_capacity: Some(45_000),
+            ..Default::default()
+        }),
+        percent: 80.,
+        ..Default::default()
+    }];
     snapshot.hardware.topology = argus_core::network_topology::TopologySnapshot {
         ts: NOW - 500,
         ports: vec![Port {
@@ -1041,7 +1044,6 @@ fn device_manager_answers_filter_and_hide_instance_identifiers() {
         power: DevicePower {
             can_wake: Some(true),
             wake_armed: Some(false),
-            ..Default::default()
         },
         events: vec![DeviceEvent {
             time: "2026-12-20T10:00:00".into(),
@@ -1224,25 +1226,28 @@ fn sample(at: i64, cpu: f32) -> TaskResourceSample {
 #[test]
 fn task_series_answers_thin_curves_and_include_processes_on_request() {
     let mut fake = machine();
-    let mut view = TaskSeriesView::default();
-    view.machine = (0..6).map(|i| sample(NOW + i * 1000, i as f32)).collect();
-    view.tasks.insert(
-        7,
-        (0..4)
-            .map(|i| sample(NOW + i * 1000, 10. + i as f32))
-            .collect(),
-    );
-    view.tasks.insert(8, vec![sample(NOW, 1.)]);
-    view.processes.insert(
-        7,
-        vec![TaskProcessSeries {
-            pid: 42,
-            create_time: NOW - 1000,
-            samples: (0..4)
-                .map(|i| sample(NOW + i * 1000, 5. + i as f32))
-                .collect(),
-        }],
-    );
+    let view = TaskSeriesView {
+        machine: (0..6).map(|i| sample(NOW + i * 1000, i as f32)).collect(),
+        tasks: std::collections::HashMap::from([
+            (
+                7,
+                (0..4)
+                    .map(|i| sample(NOW + i * 1000, 10. + i as f32))
+                    .collect(),
+            ),
+            (8, vec![sample(NOW, 1.)]),
+        ]),
+        processes: std::collections::HashMap::from([(
+            7,
+            vec![TaskProcessSeries {
+                pid: 42,
+                create_time: NOW - 1000,
+                samples: (0..4)
+                    .map(|i| sample(NOW + i * 1000, 5. + i as f32))
+                    .collect(),
+            }],
+        )]),
+    };
     fake.task_series = Some(view);
 
     let one = ask(

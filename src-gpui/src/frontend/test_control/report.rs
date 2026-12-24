@@ -602,11 +602,9 @@ impl Desktop {
             else {
                 return false;
             };
-            let selected = argus_view_logic::task_timeline::TimeWindow::new(
-                selected_start,
-                selected_end,
-            )
-            .clamped_within(&overall);
+            let selected =
+                argus_view_logic::task_timeline::TimeWindow::new(selected_start, selected_end)
+                    .clamped_within(&overall);
             let raw_start = overall.fraction_at(selected.start_ms).clamp(0., 1.);
             let raw_end = overall.fraction_at(selected.end_ms).clamp(0., 1.);
             let start_fraction = raw_start.min(0.996);
