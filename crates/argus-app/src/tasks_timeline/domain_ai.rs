@@ -197,4 +197,26 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn rebuild_replaces_previous_ip_set() {
+        let ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let mut map = VendorIpMap::new();
+        map.rebuild(&[("chatgpt.com", vec![ip])]);
+        assert_eq!(map.vendor_for_ip(&ip), Some("OpenAI"));
+        // 重建后旧集合被替换（这里 example 不在表中，视为清空）
+        map.rebuild(&[]);
+        assert!(map.is_empty());
+        assert_eq!(map.vendor_for_ip(&ip), None);
+    }
+
+    #[test]
+    fn unresolved_domain_is_ignored_by_ip_map() {
+        // example.com 不在厂商表，其 IP 不被归因（即使 rebuild 传入）
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        let mut map = VendorIpMap::new();
+        map.rebuild(&[("example.com", vec![ip])]);
+        assert!(map.is_empty());
+        assert_eq!(map.vendor_for_ip(&ip), None);
+    }
 }
