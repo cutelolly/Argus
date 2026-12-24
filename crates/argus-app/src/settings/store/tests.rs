@@ -340,3 +340,19 @@ fn only_a_file_that_cannot_be_read_is_left_unwritten() {
     assert_eq!(on_disk(&path).onboarding, 2);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// 主配置文件损坏时自动回退上一份备份，并把损坏文件保留为 `.json.bad`。
+#[test]
+fn a_damaged_settings_file_falls_back_to_previous_backup() {
+    let directory = scratch();
+    let path = directory.join("settings.json");
+    let store = SettingsStore::load(path.clone());
+    store.update(|s| s.theme = Theme::Light).unwrap();
+    store.update(|s| s.theme = Theme::Dark).unwrap();
+    std::fs::write(&path, b"{broken").unwrap();
+    let recovered = SettingsStore::load(path.clone());
+    assert!(!recovered.unread());
+    assert_eq!(recovered.get().theme, Theme::Light);
+    assert!(path.with_extension("json.bad").exists());
+    std::fs::remove_dir_all(directory).unwrap();
+}

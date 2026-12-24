@@ -739,18 +739,44 @@ impl Desktop {
         if self.options.fixture.is_some() {
             return;
         }
-        if let Some(path) = self.board_appearance_path()
-            && let Ok(source) = std::fs::read_to_string(path)
-            && let Some(appearance) = Appearance::parse(&source)
-        {
-            self.hardware.appearance = appearance;
+        if let Some(path) = self.board_appearance_path() {
+            match argus_app::persist::load_with_backup(
+                &path,
+                argus_app::persist::MAX_CONFIG_BYTES,
+                |bytes| std::str::from_utf8(bytes).ok().and_then(Appearance::parse),
+            ) {
+                Ok((Some(appearance), origin)) => {
+                    if origin == argus_app::persist::LoadOrigin::Backup {
+                        log::info!("board appearance restored from backup");
+                    }
+                    self.hardware.appearance = appearance;
+                }
+                Ok((None, _)) => {}
+                Err(error) => log::warn!("board appearance not read: {error}"),
+            }
         }
-        if let Some(path) = self.board_model_path()
-            && let Ok(source) = std::fs::read_to_string(path)
-        {
-            match argus_view_logic::hardware_scene::custom::parse_board_model(&source) {
-                Ok(model) => self.hardware.custom_model = Some(model),
-                Err(error) => log::warn!("custom board model ignored: key={}", error.message_key()),
+        if let Some(path) = self.board_model_path() {
+            match argus_app::persist::load_with_backup(
+                &path,
+                argus_app::persist::MAX_CONFIG_BYTES,
+                |bytes| {
+                    std::str::from_utf8(bytes).ok().and_then(|source| {
+                        argus_view_logic::hardware_scene::custom::parse_board_model(source).ok()
+                    })
+                },
+            ) {
+                Ok((Some(model), origin)) => {
+                    if origin == argus_app::persist::LoadOrigin::Backup {
+                        log::info!("custom board model restored from backup");
+                    }
+                    self.hardware.custom_model = Some(model);
+                }
+                Ok((None, _)) => {
+                    if path.exists() {
+                        log::warn!("custom board model ignored: file invalid or unreadable");
+                    }
+                }
+                Err(error) => log::warn!("custom board model not read: {error}"),
             }
         }
         if self.hardware.custom_model.is_none() {
@@ -758,18 +784,21 @@ impl Desktop {
                 let Some(path) = self.board_mesh_path(ext) else {
                     continue;
                 };
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
                 let name = path.file_name().and_then(|name| name.to_str());
-                match parse_mesh(&bytes, name) {
-                    Ok(model) => {
+                match argus_app::persist::load_with_backup(
+                    &path,
+                    argus_app::persist::MAX_ASSET_BYTES,
+                    |bytes| parse_mesh(bytes, name).ok(),
+                ) {
+                    Ok((Some(model), origin)) => {
+                        if origin == argus_app::persist::LoadOrigin::Backup {
+                            log::info!("board mesh restored from backup");
+                        }
                         self.hardware.mesh_model = Some(Rc::new(model));
                         break;
                     }
-                    Err(error) => {
-                        log::warn!("saved board mesh ignored: key={}", error.message_key())
-                    }
+                    Ok((None, _)) => {}
+                    Err(error) => log::warn!("saved board mesh not read: {error}"),
                 }
             }
         }
@@ -913,18 +942,17 @@ impl Desktop {
         if let Some(source) = source
             && let Some(path) = self.board_model_path()
         {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(error) = std::fs::write(&path, source) {
-                log::warn!("custom board model not saved: {error}");
-            }
-            if self.options.fixture.is_none() {
-                for ext in ["obj", "stl"] {
-                    if let Some(mesh_path) = self.board_mesh_path(ext) {
-                        let _ = std::fs::remove_file(mesh_path);
+            match argus_app::persist::write_atomic(&path, source.as_bytes()) {
+                Ok(()) => {
+                    if self.options.fixture.is_none() {
+                        for ext in ["obj", "stl"] {
+                            if let Some(mesh_path) = self.board_mesh_path(ext) {
+                                let _ = argus_app::persist::remove_record(&mesh_path);
+                            }
+                        }
                     }
                 }
+                Err(error) => log::warn!("custom board model not saved: {error}"),
             }
         }
         let name = model
@@ -957,22 +985,26 @@ impl Desktop {
     ) {
         if let Some(bytes) = bytes
             && self.options.fixture.is_none()
+            && let Some(path) = self.board_mesh_path(ext)
         {
-            for other in ["obj", "stl"] {
-                if let Some(path) = self.board_mesh_path(other) {
-                    let _ = std::fs::remove_file(path);
+            match argus_app::persist::write_atomic_limited(
+                &path,
+                &bytes,
+                argus_app::persist::MAX_ASSET_BYTES,
+            ) {
+                Ok(()) => {
+                    for other in ["obj", "stl"] {
+                        if other != ext
+                            && let Some(other_path) = self.board_mesh_path(other)
+                        {
+                            let _ = argus_app::persist::remove_record(&other_path);
+                        }
+                    }
+                    if let Some(path) = self.board_model_path() {
+                        let _ = argus_app::persist::remove_record(&path);
+                    }
                 }
-            }
-            if let Some(path) = self.board_mesh_path(ext) {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Err(error) = std::fs::write(&path, bytes) {
-                    log::warn!("board mesh not saved: {error}");
-                }
-            }
-            if let Some(path) = self.board_model_path() {
-                let _ = std::fs::remove_file(path);
+                Err(error) => log::warn!("board mesh not saved: {error}"),
             }
         }
         let name = model
@@ -998,11 +1030,11 @@ impl Desktop {
     /// Drops the custom model and returns to the built-in board layout.
     pub(super) fn restore_board_model(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.board_model_path() {
-            let _ = std::fs::remove_file(path);
+            let _ = argus_app::persist::remove_record(&path);
         }
         for ext in ["obj", "stl"] {
             if let Some(path) = self.board_mesh_path(ext) {
-                let _ = std::fs::remove_file(path);
+                let _ = argus_app::persist::remove_record(&path);
             }
         }
         self.hardware.custom_model = None;
@@ -1044,10 +1076,8 @@ impl Desktop {
         if self.options.fixture.is_none()
             && let Some(path) = self.board_appearance_path()
         {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(error) = std::fs::write(&path, self.hardware.appearance.to_json()) {
+            let json = self.hardware.appearance.to_json();
+            if let Err(error) = argus_app::persist::write_atomic(&path, json.as_bytes()) {
                 log::warn!("board appearance not saved: {error}");
             }
         }

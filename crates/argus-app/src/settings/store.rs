@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -312,7 +311,11 @@ pub(super) fn saved_value(settings: &Settings) -> serde_json::Result<serde_json:
 /// The file's contents for `settings`: what differs from the defaults,
 /// within groups of settings as well.
 pub(super) fn saved(settings: &Settings) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec_pretty(&saved_value(settings)?)
+    let mut value = saved_value(settings)?;
+    if let Some(root) = value.as_object_mut() {
+        crate::persist::stamp_version(root);
+    }
+    serde_json::to_vec_pretty(&value)
 }
 
 fn without_defaults(value: &mut serde_json::Value, default: &serde_json::Value) {
@@ -338,6 +341,59 @@ fn without_defaults(value: &mut serde_json::Value, default: &serde_json::Value) 
 /// lost across a restart can then be told apart (no file, an empty or zeroed
 /// one, one that does not parse). A file that does not parse is kept as
 /// `settings.json.bad`, since the next change would overwrite it.
+fn parse_settings(bytes: &[u8]) -> Result<Settings, String> {
+    let value: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            return Err(format!(
+                "{:?} error at line {}, column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ));
+        }
+    };
+    match value.as_object() {
+        Some(root) if crate::persist::version_supported(root) => {}
+        Some(_) => return Err("unsupported config version".to_owned()),
+        None => return Err("not a JSON object".to_owned()),
+    }
+    serde_json::from_value::<Settings>(value).map_err(|error| {
+        format!(
+            "{:?} error at line {}, column {}",
+            error.classify(),
+            error.line(),
+            error.column()
+        )
+    })
+}
+
+fn read_backup(path: &Path) -> std::io::Result<Option<Settings>> {
+    let backup = crate::persist::backup_path(path);
+    let bytes = match crate::persist::read_bounded(&backup, crate::persist::MAX_CONFIG_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match parse_settings(&bytes) {
+        Ok(settings) => {
+            log::info!(
+                "settings: loaded from backup (onboarding {})",
+                settings.onboarding
+            );
+            Ok(Some(settings))
+        }
+        Err(error) => {
+            log::warn!(
+                "settings: backup is not valid ({error}), path={}, using defaults",
+                argus_core::diagnostics::path(&backup)
+            );
+            let _ = crate::persist::quarantine(&backup);
+            Ok(None)
+        }
+    }
+}
+
 fn read(
     path: &Path,
     patience: Duration,
@@ -347,11 +403,8 @@ fn read(
     let mut passed = Duration::ZERO;
     let bytes = loop {
         match attempt() {
-            Ok(bytes) => break bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                log::info!("settings: none saved, using defaults");
-                return Ok(None);
-            }
+            Ok(bytes) => break Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break None,
             // Another program (a virus scanner, say) may hold it for a while;
             // defaults now would overwrite it with the next change.
             Err(_) if passed < patience => passed = wait(READ_RETRY),
@@ -359,12 +412,19 @@ fn read(
             Err(e) => return Err(e),
         }
     };
-    match serde_json::from_slice::<Settings>(&bytes) {
+    let Some(bytes) = bytes else {
+        let backup = read_backup(path)?;
+        if backup.is_none() {
+            log::info!("settings: none saved, using defaults");
+        }
+        return Ok(backup);
+    };
+    match parse_settings(&bytes) {
         Ok(settings) => {
             log::info!("settings: loaded (onboarding {})", settings.onboarding);
             Ok(Some(settings))
         }
-        Err(e) => {
+        Err(error) => {
             let kind = if bytes.is_empty() {
                 "empty"
             } else if bytes.iter().all(|&b| b == 0) {
@@ -373,25 +433,26 @@ fn read(
                 "not valid"
             };
             log::warn!(
-                "settings: {} bytes, {kind} ({:?} error at line {}, column {}), path={}, using defaults",
+                "settings: {} bytes, {kind} ({error}), path={}, trying backup",
                 bytes.len(),
-                e.classify(),
-                e.line(),
-                e.column(),
                 argus_core::diagnostics::path(path)
             );
-            if let Err(error) = std::fs::rename(path, path.with_extension("json.bad")) {
+            if let Err(error) = crate::persist::quarantine(path) {
                 argus_core::diagnostics::warn(
                     "preserve invalid settings",
                     format!(
                         "{}; source={}; destination={}",
                         argus_core::diagnostics::io(&error),
                         argus_core::diagnostics::path(path),
-                        argus_core::diagnostics::path(&path.with_extension("json.bad"))
+                        argus_core::diagnostics::path(&crate::persist::bad_path(path))
                     ),
                 );
             }
-            Ok(None)
+            let backup = read_backup(path)?;
+            if backup.is_none() {
+                log::info!("settings: no usable backup, using defaults");
+            }
+            Ok(backup)
         }
     }
 }
@@ -416,26 +477,8 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_with_stage(path: &Path, bytes: &[u8], stage: &mut &'static str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    *stage = "create temporary settings file";
-    let (partial, mut file) = crate::staging::create(path)?;
-    let result = (|| {
-        *stage = "write temporary settings file";
-        file.write_all(bytes)?;
-        *stage = "flush settings file";
-        file.sync_all()
-    })();
-    drop(file);
-    let result = result.and_then(|_| {
-        *stage = "replace settings file";
-        std::fs::rename(&partial, path)
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    result
+    *stage = "write settings record atomically";
+    crate::persist::write_atomic(path, bytes)
 }
 
 #[cfg(test)]

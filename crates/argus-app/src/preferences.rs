@@ -4,13 +4,9 @@
 //! and preserves other top-level fields.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, Write},
-    path::Path,
-    sync::Mutex,
-};
+#[cfg(test)]
+use std::fs;
+use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
 pub type Preferences = BTreeMap<String, Value>;
 static WRITE: Mutex<()> = Mutex::new(());
 
@@ -50,13 +46,14 @@ enum Contents {
 }
 
 fn parse(bytes: &[u8]) -> (Contents, usize) {
-    let contents = match serde_json::from_slice(bytes) {
-        Ok(root) => Contents::Intact(root),
+    let contents = match serde_json::from_slice::<Map<String, Value>>(bytes) {
+        Ok(root) if crate::persist::version_supported(&root) => Contents::Intact(root),
+        Ok(_) => Contents::Unreadable,
         Err(_) => {
             let mut values =
                 serde_json::Deserializer::from_slice(bytes).into_iter::<Map<String, Value>>();
             match values.next() {
-                Some(Ok(root)) => Contents::Trailing {
+                Some(Ok(root)) if crate::persist::version_supported(&root) => Contents::Trailing {
                     root,
                     end: values.byte_offset(),
                 },
@@ -68,30 +65,49 @@ fn parse(bytes: &[u8]) -> (Contents, usize) {
 }
 
 fn read_contents(path: &Path) -> io::Result<(Contents, usize)> {
-    match fs::read(path) {
+    match crate::persist::read_bounded(path, crate::persist::MAX_CONFIG_BYTES) {
         Ok(bytes) => Ok(parse(&bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Contents::Intact(Map::new()), 0)),
         Err(e) => Err(e),
     }
 }
 
-/// The file's top-level object; a missing file is an empty one. The object
-/// a damaged file starts with is read as the file; one that starts with none
-/// is an error.
-fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
-    match read_contents(path)?.0 {
-        Contents::Intact(root) | Contents::Trailing { root, .. } => Ok(root),
-        Contents::Unreadable => Err(io::Error::other("preferences file is not a JSON object")),
+fn read_backup_root(path: &Path) -> Option<Map<String, Value>> {
+    let backup = crate::persist::backup_path(path);
+    let bytes = crate::persist::read_bounded(&backup, crate::persist::MAX_CONFIG_BYTES).ok()?;
+    match parse(&bytes).0 {
+        Contents::Intact(root) | Contents::Trailing { root, .. } => {
+            log::info!(
+                "preferences: loaded from backup, path={}",
+                argus_core::diagnostics::path(&backup)
+            );
+            Some(root)
+        }
+        Contents::Unreadable => {
+            let _ = crate::persist::quarantine(&backup);
+            None
+        }
     }
 }
 
-/// Copies a damaged file to `preferences.json.bad` before the write that
-/// repairs it, and gives what the write starts from: the object the file
-/// starts with, or nothing. The file is not written over unless the copy is
-/// made.
+/// The file's top-level object; a missing file is an empty one. The object
+/// a damaged file starts with is read as the file; one that starts with none
+/// falls back to the backup, or is an error when no usable backup exists.
+fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
+    match read_contents(path)?.0 {
+        Contents::Intact(root) | Contents::Trailing { root, .. } => Ok(root),
+        Contents::Unreadable => read_backup_root(path)
+            .ok_or_else(|| io::Error::other("preferences file is not a JSON object")),
+    }
+}
+
+/// Copies a damaged file to `preferences.json.bad` and removes the damaged
+/// primary before the write that repairs it, then gives what the write starts
+/// from: the object the file starts with, or nothing. The file is not written
+/// over unless the copy is made.
 fn keep_aside(path: &Path, contents: Contents, len: usize) -> io::Result<Map<String, Value>> {
-    let aside = path.with_extension("json.bad");
-    if let Err(error) = fs::copy(path, &aside) {
+    let aside = crate::persist::bad_path(path);
+    if let Err(error) = crate::persist::quarantine(path) {
         argus_core::diagnostics::warn(
             "preserve damaged preferences",
             format!(
@@ -143,38 +159,37 @@ pub fn window(path: &Path) -> Option<WindowPlacement> {
 }
 
 fn save(path: &Path, root: &Map<String, Value>) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("preference directory missing"))?;
-    fs::create_dir_all(parent)?;
-    let (temp, mut file) = crate::staging::create(path)?;
-    let write = (|| -> io::Result<()> {
-        file.write_all(&serde_json::to_vec_pretty(root)?)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(error) = write {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    Ok(())
+    let mut stamped = root.clone();
+    crate::persist::stamp_version(&mut stamped);
+    crate::persist::write_atomic(path, &serde_json::to_vec_pretty(&stamped)?)
 }
 
 /// Reads, changes and replaces the file under the write lock. A damaged file
-/// is copied aside first, and never written over without that copy.
+/// is copied aside first, and never written over without that copy. When the
+/// primary file is unreadable, the previous backup is used as the base.
 fn update(
     path: &Path,
     change: impl FnOnce(&mut Preferences, &mut Map<String, Value>),
 ) -> io::Result<()> {
     let _lock = WRITE.lock().unwrap();
-    let mut root = match read_contents(path)? {
-        (Contents::Intact(root), _) => root,
-        (damaged, len) => keep_aside(path, damaged, len)?,
+    let (contents, len) = read_contents(path)?;
+    let mut root = match contents {
+        Contents::Intact(root) => root,
+        Contents::Trailing { root, end } => {
+            let _ = keep_aside(
+                path,
+                Contents::Trailing {
+                    root: root.clone(),
+                    end,
+                },
+                len,
+            )?;
+            root
+        }
+        Contents::Unreadable => {
+            let _ = keep_aside(path, Contents::Unreadable, len)?;
+            read_backup_root(path).unwrap_or_default()
+        }
     };
     let mut values = values_of(&root);
     change(&mut values, &mut root);
@@ -380,7 +395,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        assert!(crate::persist::backup_path(&file).exists());
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]
@@ -408,6 +424,27 @@ mod tests {
         assert_eq!(load(&file).unwrap()["sort"]["key"], "mem");
         fs::remove_file(file).unwrap();
     }
+    /// 主偏好文件损坏时自动回退上一份可用备份，下一次写入继续保留备份。
+    #[test]
+    fn a_damaged_preferences_file_falls_back_to_backup() {
+        let file = path("fallback");
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(crate::persist::backup_path(&file));
+        set(&file, "view".into(), "list".into()).unwrap();
+        set(&file, "page".into(), "services".into()).unwrap();
+        fs::write(&file, b"{broken").unwrap();
+        assert_eq!(load(&file).unwrap()["view"], "list");
+        set(&file, "page".into(), "hardware".into()).unwrap();
+        assert_eq!(load(&file).unwrap()["page"], "hardware");
+        assert_eq!(load(&file).unwrap()["view"], "list");
+        let aside = file.with_extension("json.bad");
+        let backup = crate::persist::backup_path(&file);
+        assert_eq!(fs::read(&aside).unwrap(), b"{broken");
+        fs::remove_file(file).unwrap();
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(&aside);
+    }
+
     #[test]
     fn geometry_rejects_corruption_and_preserves_negative_monitor_coordinates() {
         let placement = |rect| WindowPlacement {
