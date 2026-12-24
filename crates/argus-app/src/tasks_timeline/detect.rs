@@ -56,6 +56,26 @@ const CODING_EXECUTABLES: &[&str] = &[
 
 const AGENT_EXECUTABLES: &[&str] = &["aider.exe", "claude.exe", "codex.exe"];
 
+/// 返回所有可被自动识别监控的程序列表，用于 UI 展示。
+/// 返回 (可执行文件名, 分类) 的列表，分类为 "coding"/"agent"/"conversation"。
+pub fn recognized_programs() -> Vec<(String, &'static str)> {
+    let mut programs: Vec<(String, &'static str)> = BUILT_IN_EXECUTABLES
+        .iter()
+        .map(|name| {
+            let category = if CODING_EXECUTABLES.contains(name) {
+                "coding"
+            } else if AGENT_EXECUTABLES.contains(name) {
+                "agent"
+            } else {
+                "conversation"
+            };
+            (name.to_string(), category)
+        })
+        .collect();
+    programs.sort();
+    programs
+}
+
 pub(super) fn category(row: &ProcessRow, custom: bool) -> super::TaskCategory {
     use super::TaskCategory;
     if custom {

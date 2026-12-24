@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 mod detect;
 mod integrity;
 
+pub use detect::recognized_programs;
+
 use integrity::{IntegrityBlock, IntegrityStatus};
 
 /// Current independent task-store layout. This is not the v5/v6 history format.

@@ -260,6 +260,8 @@ pub(in crate::frontend) struct TasksState {
     pub(in crate::frontend) overall_picker_centre: Option<i64>,
     pub(in crate::frontend) overall_picker_month: Option<(i32, u8)>,
     pub(in crate::frontend) follow_notice: bool,
+    /// 是否显示"可识别程序列表"弹窗（设置按钮触发）。
+    pub(in crate::frontend) show_recognized_programs: bool,
     /// How the out-of-range hatch regions are drawn: inside the track (the
     /// original inset style) or as constant-width strips on the outside.
     /// Toggled from the timeline button row.
@@ -1468,6 +1470,18 @@ impl Desktop {
                         .inert(draft.is_empty())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.add_program_rule(window, cx);
+                        })),
+                    )
+                    .child(
+                        self.btn(
+                            "task-program-list",
+                            label("tasksTimeline.recognizedPrograms"),
+                            Some("SettingsIcon"),
+                            Tone::Ghost,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tasks.show_recognized_programs = true;
+                            cx.notify();
                         })),
                     ),
             )
@@ -3544,6 +3558,7 @@ impl Desktop {
                     }),
             )
             .children(self.follow_notice_popup(native_window, cx))
+            .children(self.recognized_programs_popup(native_window, cx))
             .into_any_element()
     }
 
@@ -5887,6 +5902,145 @@ impl Desktop {
                 }),
             )
             .child(panel);
+        Some(
+            deferred(
+                gpui_kit::gpui::anchored()
+                    .position(gpui_kit::gpui::point(px(0.), px(0.)))
+                    .child(layer),
+            )
+            .with_priority(gpui_kit::base::POPUP_PRIORITY)
+            .into_any_element(),
+        )
+    }
+
+    /// "可识别程序列表"弹窗：展示所有内置 AI 程序，按分类分组。
+    fn recognized_programs_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tasks.show_recognized_programs {
+            return None;
+        }
+        let p = self.nav.palette;
+        let viewport = window.viewport_size();
+
+        // 从 argus-app 获取内置可识别程序列表
+        let programs = argus_app::tasks_timeline::recognized_programs();
+        let coding: Vec<_> = programs.iter().filter(|(_, c)| *c == "coding").collect();
+        let agent: Vec<_> = programs.iter().filter(|(_, c)| *c == "agent").collect();
+        let conversation: Vec<_> = programs.iter().filter(|(_, c)| *c == "conversation").collect();
+
+        // 分组渲染
+        let group = |title: SharedString, items: &Vec<&(String, &str)>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(theme::font(11.5))
+                        .font_weight(theme::LABEL_WEIGHT)
+                        .text_color(p.faint)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(items.iter().map(|(name, _)| {
+                            div()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(4.))
+                                .bg(p.background.opacity(0.5))
+                                .text_size(theme::font(11.))
+                                .text_color(p.muted)
+                                .child(name.clone())
+                        })),
+                )
+        };
+
+        let panel = div()
+            .id("task-recognized-programs")
+            .w(px(480.))
+            .max_h(px(420.))
+            .p(px(16.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.stroke_strong)
+            .bg(p.raised)
+            .shadow(widgets::flyout_shadow(p.dark))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.tasks.show_recognized_programs = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(theme::font(13.))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .text_color(p.ink)
+                    .child(label("tasksTimeline.recognizedProgramsTitle")),
+            )
+            .child(
+                div()
+                    .text_size(theme::font(11.))
+                    .text_color(p.faint)
+                    .child(label("tasksTimeline.recognizedProgramsHint")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children([
+                        group(SharedString::from(label("tasksTimeline.categoryCoding")), &coding),
+                        group(SharedString::from(label("tasksTimeline.categoryAgent")), &agent),
+                        group(SharedString::from(label("tasksTimeline.categoryConversation")), &conversation),
+                    ]),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.timeline_button(
+                        "task-recognized-close",
+                        label("common.close"),
+                        80.,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            this.tasks.show_recognized_programs = false;
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+        let scrim = theme::token("scrim", p.dark);
+        let layer = div()
+            .id("task-recognized-programs-layer")
+            .relative()
+            .w(viewport.width)
+            .h(viewport.height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(scrim)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tasks.show_recognized_programs = false;
+                    cx.notify();
+                }),
+            )
+            .child(panel);
+
         Some(
             deferred(
                 gpui_kit::gpui::anchored()
