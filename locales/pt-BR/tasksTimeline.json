@@ -205,5 +205,11 @@
     "edit": "Editado",
     "add": "Adicionado",
     "delete": "Excluído"
-  }
+  },
+  "recognizedPrograms": "Programas reconhecidos",
+  "recognizedProgramsTitle": "Programas de IA reconhecidos automaticamente",
+  "recognizedProgramsHint": "Os seguintes programas são detectados e registrados ao iniciar. Se o seu programa não estiver listado, adicione-o manualmente acima.",
+  "categoryCoding": "Ambientes de programação",
+  "categoryAgent": "Agentes e automação",
+  "categoryConversation": "Aplicativos de conversa"
 }

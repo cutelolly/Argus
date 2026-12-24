@@ -61,12 +61,6 @@
   "customHint": "输入进程名（如 Code.exe）或完整路径。浏览器、通用编辑器和终端可能同时包含人工工作；加入后会记录整个实例及其已发现的进程树。",
   "programPlaceholder": "进程名或完整路径",
   "addProgram": "添加监控",
-  "recognizedPrograms": "可识别程序",
-  "recognizedProgramsTitle": "可自动识别的 AI 程序",
-  "recognizedProgramsHint": "以下程序启动时会被自动识别并记录。若你的程序不在列表中，可在上方手动添加。",
-  "categoryCoding": "编程环境",
-  "categoryAgent": "代理与自动化",
-  "categoryConversation": "对话客户端",
   "removeProgram": "移除监控规则",
   "category": {
     "conversation": "对话客户端",
@@ -211,5 +205,11 @@
     "edit": "编辑",
     "add": "添加",
     "delete": "删除"
-  }
+  },
+  "recognizedPrograms": "可识别程序",
+  "recognizedProgramsTitle": "可自动识别的 AI 程序",
+  "recognizedProgramsHint": "以下程序启动时会被自动识别并记录。若你的程序不在列表中，可在上方手动添加。",
+  "categoryCoding": "编程环境",
+  "categoryAgent": "代理与自动化",
+  "categoryConversation": "对话客户端"
 }

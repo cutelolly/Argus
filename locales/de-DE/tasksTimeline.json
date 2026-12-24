@@ -205,5 +205,11 @@
     "edit": "Bearbeitet",
     "add": "Hinzugefügt",
     "delete": "Gelöscht"
-  }
+  },
+  "recognizedPrograms": "Erkannte Programme",
+  "recognizedProgramsTitle": "Automatisch erkannte KI-Programme",
+  "recognizedProgramsHint": "Die folgenden Programme werden beim Start erkannt und aufgezeichnet. Wenn Ihr Programm nicht aufgeführt ist, fügen Sie es oben manuell hinzu.",
+  "categoryCoding": "Programmierumgebungen",
+  "categoryAgent": "Agenten und Automatisierung",
+  "categoryConversation": "Chat-Anwendungen"
 }

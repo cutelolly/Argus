@@ -205,5 +205,11 @@
     "edit": "편집",
     "add": "추가",
     "delete": "삭제"
-  }
+  },
+  "recognizedPrograms": "인식된 프로그램",
+  "recognizedProgramsTitle": "자동으로 인식되는 AI 프로그램",
+  "recognizedProgramsHint": "다음 프로그램이 시작되면 자동으로 인식되어 기록됩니다. 목록에 없는 프로그램은 위에서 수동으로 추가하세요.",
+  "categoryCoding": "코딩 환경",
+  "categoryAgent": "에이전트 및 자동화",
+  "categoryConversation": "대화 앱"
 }

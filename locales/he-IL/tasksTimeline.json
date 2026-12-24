@@ -205,5 +205,11 @@
     "edit": "נערך",
     "add": "נוסף",
     "delete": "נמחק"
-  }
+  },
+  "recognizedPrograms": "תוכניות מזוהות",
+  "recognizedProgramsTitle": "תוכניות AI מזוהות באופן אוטומטי",
+  "recognizedProgramsHint": "התוכניות הבאות מזוהות ונרשמות בעת ההפעלה. אם התוכנית שלך לא מופיעה, הוסף אותה ידנית למעלה.",
+  "categoryCoding": "סביבות קידוד",
+  "categoryAgent": "סוכנים ואוטומציה",
+  "categoryConversation": "אפליקציות שיחה"
 }

@@ -205,5 +205,11 @@
     "edit": "編輯",
     "add": "新增",
     "delete": "刪除"
-  }
+  },
+  "recognizedPrograms": "可識別程式",
+  "recognizedProgramsTitle": "可自動識別的 AI 程式",
+  "recognizedProgramsHint": "以下程式啟動時會被自動識別並記錄。若你的程式不在列表中，可在上方手動新增。",
+  "categoryCoding": "程式設計環境",
+  "categoryAgent": "代理與自動化",
+  "categoryConversation": "對話用戶端"
 }

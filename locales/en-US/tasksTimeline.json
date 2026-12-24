@@ -61,12 +61,6 @@
   "customHint": "Enter a process name (for example Code.exe) or full path. Browsers, general-purpose editors and terminals may also contain human work; adding one records the whole instance and its discovered process tree.",
   "programPlaceholder": "Process name or full path",
   "addProgram": "Add program",
-  "recognizedPrograms": "Recognized programs",
-  "recognizedProgramsTitle": "Automatically recognized AI programs",
-  "recognizedProgramsHint": "The following programs are detected and recorded when they start. If your program is not listed, add it manually above.",
-  "categoryCoding": "Coding environments",
-  "categoryAgent": "Agents and automation",
-  "categoryConversation": "Conversation apps",
   "removeProgram": "Remove monitoring rule",
   "category": {
     "conversation": "Conversation apps",
@@ -211,5 +205,11 @@
     "edit": "Edited",
     "add": "Added",
     "delete": "Deleted"
-  }
+  },
+  "recognizedPrograms": "Recognized programs",
+  "recognizedProgramsTitle": "Automatically recognized AI programs",
+  "recognizedProgramsHint": "The following programs are detected and recorded when they start. If your program is not listed, add it manually above.",
+  "categoryCoding": "Coding environments",
+  "categoryAgent": "Agents and automation",
+  "categoryConversation": "Conversation apps"
 }

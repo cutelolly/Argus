@@ -167,4 +167,34 @@ mod tests {
         assert_eq!(map.vendor_for_ip(&other), None);
         assert!(!map.is_empty());
     }
+
+    #[test]
+    fn recognizes_all_newly_added_vendors() {
+        // 刚补充的 12 个厂商逐一验证域名能命中
+        assert_eq!(vendor_for_domain("antigravity.google"), Some("Antigravity"));
+        assert_eq!(vendor_for_domain("api.cursorapi.com"), Some("Cursor"));
+        assert_eq!(vendor_for_domain("runtime.us-east-1.kiro.dev"), Some("Kiro"));
+        assert_eq!(vendor_for_domain("trae.ai"), Some("Trae"));
+        assert_eq!(vendor_for_domain("api.githubcopilot.com"), Some("Copilot"));
+        assert_eq!(vendor_for_domain("chatboxai.app"), Some("Chatbox"));
+        assert_eq!(vendor_for_domain("cherrystudio.ai"), Some("Cherry Studio"));
+        assert_eq!(vendor_for_domain("jan.ai"), Some("Jan"));
+        assert_eq!(vendor_for_domain("msty.ai"), Some("Msty"));
+        assert_eq!(vendor_for_domain("gpt4all.io"), Some("GPT4All"));
+        assert_eq!(vendor_for_domain("ollama.com"), Some("Ollama"));
+        assert_eq!(vendor_for_domain("lmstudio.ai"), Some("LM Studio"));
+        assert_eq!(vendor_for_domain("aider.chat"), Some("Aider"));
+    }
+
+    #[test]
+    fn no_vendor_domain_is_empty_or_duplicated() {
+        let mut seen = std::collections::HashSet::new();
+        for (vendor, domains) in AI_VENDOR_DOMAINS {
+            assert!(!vendor.is_empty());
+            for d in *domains {
+                assert!(!d.is_empty(), "empty domain for {vendor}");
+                assert!(seen.insert((vendor, d)), "duplicate ({vendor}, {d})");
+            }
+        }
+    }
 }

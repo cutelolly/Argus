@@ -205,5 +205,11 @@
     "edit": "編集",
     "add": "追加",
     "delete": "削除"
-  }
+  },
+  "recognizedPrograms": "認識済みプログラム",
+  "recognizedProgramsTitle": "自動認識される AI プログラム",
+  "recognizedProgramsHint": "以下のプログラムは起動時に自動認識され記録されます。一覧にない場合は、上で手動で追加してください。",
+  "categoryCoding": "コーディング環境",
+  "categoryAgent": "エージェントと自動化",
+  "categoryConversation": "対話アプリ"
 }

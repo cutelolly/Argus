@@ -205,5 +205,11 @@
     "edit": "تحرير",
     "add": "إضافة",
     "delete": "حذف"
-  }
+  },
+  "recognizedPrograms": "البرامج المتعرف عليها",
+  "recognizedProgramsTitle": "برامج الذكاء الاصطناعي المتعرف عليها تلقائيًا",
+  "recognizedProgramsHint": "يتم اكتشاف البرامج التالية وتسجيلها عند بدء تشغيلها. إذا لم يكن برنامجك مدرجًا، فأضفه يدويًا في الأعلى.",
+  "categoryCoding": "بيئات البرمجة",
+  "categoryAgent": "الوكلاء والأتمتة",
+  "categoryConversation": "تطبيقات المحادثة"
 }

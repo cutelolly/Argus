@@ -205,5 +205,11 @@
     "edit": "Düzenlendi",
     "add": "Eklendi",
     "delete": "Silindi"
-  }
+  },
+  "recognizedPrograms": "Tanınan programlar",
+  "recognizedProgramsTitle": "Otomatik tanınan AI programları",
+  "recognizedProgramsHint": "Aşağıdaki programlar başlatıldığında algılanır ve kaydedilir. Programınız listede yoksa, yukarıya manuel olarak ekleyin.",
+  "categoryCoding": "Kodlama ortamları",
+  "categoryAgent": "Temsilciler ve otomasyon",
+  "categoryConversation": "Sohbet uygulamaları"
 }
