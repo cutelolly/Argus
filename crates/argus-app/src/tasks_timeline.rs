@@ -507,6 +507,8 @@ pub struct TaskTimeline {
     vendor_ips: domain_ai::VendorIpMap,
     /// 上次重建厂商 IP 缓存的时刻。
     last_dns_refresh: Option<Instant>,
+    /// 网络归因依赖（生产用系统实现，测试用 mock）。
+    vendor_traffic: Box<dyn domain_ai::VendorTrafficSource>,
 }
 
 impl Default for TaskTimeline {
@@ -533,6 +535,7 @@ impl Default for TaskTimeline {
             automatic_missing_since: HashMap::new(),
             vendor_ips: domain_ai::VendorIpMap::new(),
             last_dns_refresh: None,
+            vendor_traffic: Box::new(domain_ai::SystemVendorTraffic),
         }
     }
 }
@@ -1657,7 +1660,7 @@ impl TaskTimeline {
             .map(|last| last.elapsed() >= DNS_REFRESH_INTERVAL)
             .unwrap_or(true);
         if stale {
-            let resolved = domain_ai::resolve_vendor_domains();
+            let resolved = self.vendor_traffic.resolve_vendor_domains();
             let wire: Vec<(&str, Vec<std::net::IpAddr>)> =
                 resolved.iter().map(|(d, ips)| (d.as_str(), ips.clone())).collect();
             self.vendor_ips.rebuild(&wire);
@@ -1667,20 +1670,11 @@ impl TaskTimeline {
             return;
         }
         // 采集当前 TCP 连接，把命中厂商 IP 的连接 PID 收集起来。
-        #[cfg(windows)]
-        let connections = argus_core::connections::list();
-        #[cfg(not(windows))]
-        let connections: Vec<argus_core::connections::Connection> = Vec::new();
+        let connections = self.vendor_traffic.connections();
         let mut hit_pids: HashMap<u32, &'static str> = HashMap::new();
-        for conn in &connections {
-            let Some(remote) = conn.remote_address.as_deref() else {
-                continue;
-            };
-            let Ok(ip) = remote.parse::<std::net::IpAddr>() else {
-                continue;
-            };
-            if let Some(vendor) = self.vendor_ips.vendor_for_ip(&ip) {
-                hit_pids.insert(conn.pid, vendor);
+        for (pid, ip) in &connections {
+            if let Some(vendor) = self.vendor_ips.vendor_for_ip(ip) {
+                hit_pids.insert(*pid, vendor);
             }
         }
         if hit_pids.is_empty() {
@@ -2243,6 +2237,31 @@ mod tests {
     use argus_core::ProcessBirthMs;
     use argus_core::hardware::{CpuPower, Hardware};
     use argus_core::process::ProcessRow;
+    use domain_ai::VendorTrafficSource;
+    use std::net::IpAddr;
+    use std::sync::Mutex;
+
+    /// 测试用 mock：可控 DNS 解析与连接表。
+    #[derive(Default)]
+    struct MockTraffic {
+        resolved: Mutex<Vec<(String, Vec<IpAddr>)>>,
+        connections: Mutex<Vec<(u32, IpAddr)>>,
+    }
+
+    impl VendorTrafficSource for MockTraffic {
+        fn resolve_vendor_domains(&self) -> Vec<(String, Vec<IpAddr>)> {
+            self.resolved.lock().unwrap().clone()
+        }
+        fn connections(&self) -> Vec<(u32, IpAddr)> {
+            self.connections.lock().unwrap().clone()
+        }
+    }
+
+    fn mock_timeline(mock: MockTraffic) -> TaskTimeline {
+        let mut timeline = TaskTimeline::default();
+        timeline.vendor_traffic = Box::new(mock);
+        timeline
+    }
 
     fn row(pid: u32, ppid: u32, created: i64, cpu_time: u64) -> ProcessRow {
         ProcessRow {
@@ -3035,5 +3054,99 @@ mod tests {
         assert_eq!(task.ended_at, Some(started + 60_000));
         assert_eq!(task.phases[0].ended_at, Some(started + 60_000));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 端到端：模拟一个进程连接到 OpenAI 的 IP，验证自动创建 AI 任务。
+    #[test]
+    fn vendor_traffic_creates_automatic_task() {
+        let openai_ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("chatgpt.com".to_string(), vec![openai_ip])]),
+            connections: Mutex::new(vec![(100, openai_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = true;
+        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        timeline.observe(&snap);
+
+        // 应有一个自动任务，标题为 OpenAI，分类为 Conversation。
+        let task = timeline
+            .store
+            .tasks
+            .iter()
+            .find(|t| t.origin == TaskOrigin::Automatic && t.category == TaskCategory::Conversation);
+        assert!(task.is_some(), "应创建自动 OpenAI 任务");
+        assert_eq!(task.unwrap().title, "OpenAI");
+    }
+
+    /// 端到端：连接到非厂商域名解析出的 IP 不应创建任务。
+    #[test]
+    fn unrelated_traffic_creates_no_task() {
+        // example.com 不在厂商表中，其 IP 不应被归因
+        let google_ip: IpAddr = "142.250.80.46".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("example.com".to_string(), vec![google_ip])]),
+            connections: Mutex::new(vec![(100, google_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = true;
+        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        timeline.observe(&snap);
+
+        assert!(
+            timeline
+                .store
+                .tasks
+                .iter()
+                .all(|t| t.origin != TaskOrigin::Automatic),
+            "非厂商域名的 IP 不应创建自动任务"
+        );
+    }
+
+    /// 端到端：同一进程已被自动任务跟踪时，不重复创建。
+    #[test]
+    fn vendor_traffic_skips_already_tracked() {
+        let openai_ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("chatgpt.com".to_string(), vec![openai_ip])]),
+            connections: Mutex::new(vec![(100, openai_ip), (100, openai_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = true;
+        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        timeline.observe(&snap);
+        let count_after_first = timeline
+            .store
+            .tasks
+            .iter()
+            .filter(|t| t.origin == TaskOrigin::Automatic)
+            .count();
+        assert_eq!(count_after_first, 1);
+
+        // 再次 observe，同一进程仍连接 OpenAI，但不应创建第二个任务。
+        timeline.observe(&snap);
+        let count_after_second = timeline
+            .store
+            .tasks
+            .iter()
+            .filter(|t| t.origin == TaskOrigin::Automatic)
+            .count();
+        assert_eq!(count_after_second, 1, "重复归因应被跳过");
+    }
+
+    /// 端到端：自动录制关闭时，网络归因不生效。
+    #[test]
+    fn vendor_traffic_disabled_when_automation_off() {
+        let openai_ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("chatgpt.com".to_string(), vec![openai_ip])]),
+            connections: Mutex::new(vec![(100, openai_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = false;
+        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        timeline.observe(&snap);
+
+        assert!(timeline.store.tasks.is_empty(), "关闭时不应创建任务");
     }
 }

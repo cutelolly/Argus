@@ -137,6 +137,40 @@ pub fn resolve_vendor_domains() -> Vec<(String, Vec<IpAddr>)> {
     out
 }
 
+/// 网络归因依赖抽象，支持生产实现与测试 mock。
+pub trait VendorTrafficSource: Send {
+    /// 正向解析厂商域名表，返回 `(域名, IP 列表)`。
+    fn resolve_vendor_domains(&self) -> Vec<(String, Vec<IpAddr>)>;
+    /// 采集当前 TCP 连接。返回 `(pid, 远程 IP)` 列表。
+    fn connections(&self) -> Vec<(u32, IpAddr)>;
+}
+
+/// 生产实现：真实 DNS 解析 + Windows 连接表。
+pub struct SystemVendorTraffic;
+
+impl VendorTrafficSource for SystemVendorTraffic {
+    fn resolve_vendor_domains(&self) -> Vec<(String, Vec<IpAddr>)> {
+        resolve_vendor_domains()
+    }
+
+    fn connections(&self) -> Vec<(u32, IpAddr)> {
+        #[cfg(windows)]
+        {
+            argus_core::connections::list()
+                .into_iter()
+                .filter_map(|conn| {
+                    let ip = conn.remote_address?.parse().ok()?;
+                    Some((conn.pid, ip))
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
