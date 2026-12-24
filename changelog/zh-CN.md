@@ -4,7 +4,7 @@
 
 Argus 各版本的用户可见变更。版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；本文件由 `pnpm release` 根据 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 提交信息生成，发布说明取自对应条目，其他语言的版本由本文件逐条翻译而来。
 
-## [0.9.3] - 2026-12-24
+## [0.9.3](https://github.com/cutelolly/Argus/compare/v0.9.2...v0.9.3) - 2026-12-24
 
 ### 新功能
 

@@ -4,7 +4,7 @@
 
 User-visible changes in each Argus release. Versions follow [Semantic Versioning](https://semver.org/). This file is translated from the [Simplified Chinese changelog](zh-CN.md), entry for entry.
 
-## [0.9.3] - 2026-12-24
+## [0.9.3](https://github.com/cutelolly/Argus/compare/v0.9.2...v0.9.3) - 2026-12-24
 
 ### Features
 

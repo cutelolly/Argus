@@ -4,7 +4,7 @@
 
 Cambios visibles para el usuario en cada versión de Argus. La numeración sigue el [versionado semántico](https://semver.org/lang/es/). Este archivo es una traducción del [registro de cambios en chino simplificado](zh-CN.md), con correspondencia entrada por entrada.
 
-## [0.9.3] - 2026-12-24
+## [0.9.3](https://github.com/cutelolly/Argus/compare/v0.9.2...v0.9.3) - 2026-12-24
 
 ### Nuevas funciones
 
