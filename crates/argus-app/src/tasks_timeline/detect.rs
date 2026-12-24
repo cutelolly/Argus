@@ -6,8 +6,9 @@
 use argus_core::ProcessRow;
 
 /// Exact executable names of applications whose main process is a dedicated
-/// AI client or AI programming environment. Generic browsers and editors are
-/// intentionally absent: users can add them explicitly for a chosen workflow.
+/// AI client, AI programming environment, or an editor with a built-in AI
+/// chat/assistant panel. Generic browsers remain excluded; editors without a
+/// built-in AI chat panel are intentionally absent.
 const BUILT_IN_EXECUTABLES: &[&str] = &[
     "aider.exe",
     "antigravity.exe",
@@ -15,6 +16,8 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "chatgpt.exe",
     "cherry studio.exe",
     "claude.exe",
+    "code.exe",
+    "code - insiders.exe",
     "codex.exe",
     "copilot.exe",
     "cursor.exe",
@@ -23,6 +26,7 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "doubao.exe",
     "gemini.exe",
     "gpt4all.exe",
+    "idea64.exe",
     "jan.exe",
     "kimi.exe",
     "kiro.exe",
@@ -36,27 +40,40 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "opencode-desktop.exe",
     "opencode-pty.exe",
     "perplexity.exe",
+    "pycharm64.exe",
     "qwen.exe",
+    "rider64.exe",
     "trae.exe",
     "trae cn.exe",
     "trae-cn.exe",
+    "webstorm64.exe",
     "windsurf.exe",
     "yuanbao.exe",
+    "zed.exe",
 ];
 
 const BUILT_IN_PACKAGES: &[&str] = &["openai.chatgpt-desktop", "microsoft.copilot"];
 
+/// Editors and IDEs whose built-in AI chat panel makes them AI coding
+/// environments. Generic editors without such a panel are not listed.
 const CODING_EXECUTABLES: &[&str] = &[
     "antigravity.exe",
+    "code.exe",
+    "code - insiders.exe",
     "copilot.exe",
     "cursor.exe",
     "devin.exe",
+    "idea64.exe",
     "kiro.exe",
     "opencode-desktop.exe",
+    "pycharm64.exe",
+    "rider64.exe",
     "trae.exe",
     "trae cn.exe",
     "trae-cn.exe",
+    "webstorm64.exe",
     "windsurf.exe",
+    "zed.exe",
 ];
 
 const AGENT_EXECUTABLES: &[&str] = &["aider.exe", "claude.exe", "codex.exe"];
@@ -170,11 +187,20 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_dedicated_ai_apps_but_not_generic_browsers() {
+    fn recognizes_dedicated_ai_apps_and_editors_with_ai_but_not_browsers() {
         assert!(built_in_ai(&row("Claude.exe", None)));
         assert!(built_in_ai(&row("Trae CN.exe", None)));
+        // VS Code ships a built-in Copilot chat panel, so it is recognized.
+        assert!(built_in_ai(&row("Code.exe", None)));
+        assert_eq!(category(&row("Code.exe", None), false), TaskCategory::Coding);
+        // JetBrains IDEs ship a built-in AI Assistant panel.
+        assert!(built_in_ai(&row("idea64.exe", None)));
+        assert!(built_in_ai(&row("pycharm64.exe", None)));
+        // Zed ships a built-in agent.
+        assert!(built_in_ai(&row("zed.exe", None)));
+        // Browsers and plain ollama (no desktop app) remain excluded.
         assert!(!built_in_ai(&row("chrome.exe", None)));
-        assert!(!built_in_ai(&row("Code.exe", None)));
+        assert!(!built_in_ai(&row("firefox.exe", None)));
         assert!(!built_in_ai(&row("ollama.exe", None)));
     }
 
