@@ -8,7 +8,7 @@
 //     [--no-audit] [--audit-report-only] [--legacy-controls]
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 import { artifactPath } from "./lib/build-layout.mjs";
@@ -61,12 +61,18 @@ const output = resolve("target/native-validation", label);
 mkdirSync(output, { recursive: true });
 const metadata = JSON.parse(readFileSync("resources/app.json"));
 const identifier = `${metadata.identifier}.test.${label}`;
-const [config] = testDirectories(identifier);
+const [config, localData] = testDirectories(identifier);
 mkdirSync(config, { recursive: true });
 writeFileSync(
   resolve(config, "settings.json"),
   JSON.stringify({ language, theme: option("--theme", "dark"), closeToTray: false, updateCheck: false, ...needs.settings }),
 );
+for (const [to, from] of Object.entries(needs.files)) {
+  const path = resolve(localData, to);
+  mkdirSync(dirname(path), { recursive: true });
+  if (from === null) writeFileSync(path, "");
+  else copyFileSync(from, path);
+}
 // The development build is enough to look at the interface; measure with --release.
 const source = option("--executable", artifactPath(root, flag("--release") ? "release" : "dev", "argus.exe"));
 assert(existsSync(source), `${source} is missing: build it first`);
@@ -104,6 +110,8 @@ let exited = false;
 let exitCode;
 let error = "";
 child.stderr.on("data", (b) => (error += b));
+// A step sent after the probe ended: why it ended is told below.
+child.stdin.on("error", () => {});
 child.on("error", (e) => {
   error += e.message;
   exited = true;

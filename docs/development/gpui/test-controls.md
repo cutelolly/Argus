@@ -6,7 +6,7 @@
 
 带 `--test` 的实例可设置 `ARGUS_GPUI_TEST_OUTPUTLESS_RESIZE` 验证无显示输出显卡的缩放路径，见[帧跟踪记录](../performance/frame-trace.md#帧跟踪记录)。
 
-步骤的 `control` 向测试实例发送控制，写法见[步骤的键](verification.md#步骤的键)。一个控制是一个 JSON 对象，可同时带多个键；未知的键被忽略，不报错。以下各节按类别列出控制，表格之后是取值与限制。
+步骤的 `control` 向测试实例发送控制，写法见[步骤的键](verification.md#步骤的键)。一个控制是一个 JSON 对象，可同时带多个键；未知的键被忽略，不报错。以下各节按类别列出控制，表格之后是取值与限制。`"in": "rules"` 把同一控制中的 `formValues`、指针与 `keys` 类控制发送到已打开的规则窗口，其中元素的名称以 `rules-` 开头；`"in": "editor"` 同样发送到监控的编辑窗口。
 
 同一控制中各键的处理顺序由程序固定，与书写顺序无关。检查类的键（`inspectLayout` 等）先于同一控制中的 `data`、`sample`、`page` 和 `theme` 处理，因此核对结果时，把检查放在改动之后的步骤里。顺序即 `src-gpui/src/frontend/test_control.rs` 中 `Desktop::test_control` 依次调用各组键的顺序，各组的实现在 `test_control/` 下按类别分文件。
 
@@ -28,10 +28,11 @@
 | `device`、`deviceKind` | 选中性能页的设备并切到性能页 |
 | `cpuMode` | 切换 CPU 概览的视图，或打开 CPU 详情页 |
 | `details`、`detailsWidth` | 打开或关闭详情窗格，设置其宽度 |
+| `languagePlugin` | 以给定路径执行语言插件卡片中需要文件对话框的操作：添加、实时预览或写出模板 |
 | `dialog`（配 `args`） | 打开该种类的对话框，或直接执行不需确认的动作 |
 | `dismiss` | `true`：关闭最上层的菜单或对话框 |
 | `settingsSection` | 切到设置页并定位到该分组 |
-| `componentsSection` | 切到组件页并定位到该分组（`tray`、`desktop`、`taskbar`、`thresholds`、`planned`），窗口过窄、不显示左侧列表时同样有效 |
+| `componentsSection` | 切到组件页并定位到该分组（`desktop`、`taskbar`、`tray`、`thresholds`、`planned`），窗口过窄、不显示左侧列表时同样有效 |
 | `reveal` | 把设置页或组件页中已记录的元素（测试锚点）滚到页面中部，受滚动范围限制，不随分组的顺序变化；左侧列表的标记随之跟随；有对话框时滚动其正文 |
 | `locate` | 如通知中的按钮那样打开设置页，并标出该卡片 |
 | `preference` | 经正常的偏好路径设置任意偏好 |
@@ -48,6 +49,7 @@
 
 - `page`：`processes`、`performance`、`services`、`startup`、`network`、`history`、`components`、`settings`、`about`。
 - `theme`、`language`：模拟快照下同样执行，只改变测试实例自身的设置。
+- `languagePlugin`：`{ "add": 路径 }` 添加插件并询问是否使用，`{ "follow": 路径 }` 实时预览文件，`{ "template": 路径 }` 写出模板。相对路径以仓库根目录为准，插件保存在测试标识的数据目录中。
 - `view`：`apps`、`tree`、`list`、`treemap`。
 - `treemapMode`：`cpu`、`memory`、`sideBySide`（左右）、`stacked`（上下）。
 - `connectionView`：`apps`（按应用）或 `list`（列表）。
@@ -106,7 +108,7 @@
 - `clicks`：`down` 带 `"clicks": 2` 时为双击的第二次按下，可接着按住移动；`up` 带 `"clicks": 2` 时为结束双击的松开。分开发送的两次单击可模拟间隔较长的双击。
 - `at`：已记录元素、`header:<列>`、`row:<行序号>`（当前表格中从 0 起的行）、`about-scroll` 或窗口内坐标 `[x, y]`。省略 `at` 时相对于手势起点，元素在拖动中移动也不影响。
 - `fraction`：`[fx, fy]`，指定元素内的相对位置，默认中心。
-- `modifiers`：`ctrl`、`shift` 或 `ctrl-shift`，本步骤的输入期间按住的修饰键，用于进程列表的多选。修饰键在本步骤触发的处理完成后才松开，与真实输入相同；按下与松开分两步发送时，两步都要带上。
+- `modifiers`：`ctrl`、`shift`、`ctrl-shift` 或 `alt`，本步骤的输入期间按住的修饰键，用于进程列表的多选和核心选择对话框的单线程选择。修饰键在本步骤触发的处理完成后才松开，与真实输入相同；按下与松开分两步发送时，两步都要带上。
 - `button`：`right` 时 `down`、按住移动与 `up` 使用右键，默认左键；`context` 与 `double` 不受此字段影响。
 
 `touch` 的值为 `{ "id", "at"?, "fraction"?, "event", "dx"?, "dy"? }`，事件经正式手势识别路径。`event` 为 `down`、`move`、`up`、`cancel` 或 `tap`。每次接触使用新的 `id`，同一次接触保持不变；`at` 与 `fraction` 同 `pointer`。长按需在 `down` 后等待至少 500 ms。
@@ -152,7 +154,7 @@
 - `resolve`：`{ "command", "ok", "value", "args"?, "cache"? }`，经正常的完成路径更新界面。成功时，`value` 按该命令的回复类型解码，省略的字段取类型的默认值；无返回值的命令只接受 `null`。
 - `hold` 能挂起的命令限于步骤文件用到的那些，见 `src-gpui/src/app_command.rs` 的 `AppCommand::from_test_control`。没有同名命令等待时，`resolve` 就地构造的命令同样限于这些；界面自己发出、正在等待的命令都可由 `resolve` 完成。
 - 需要挂起或构造其他命令时，在该函数中加入它，单元测试核对步骤文件里的每条命令都能构造。命令不在其中时，测试实例输出 `ui-control-refused` 并忽略该键。
-- `restored`：`{ "from", "firstShow", "awayMs", "backgroundIntervalMs" }`，用于核对页面策略和恢复提示。`backgroundIntervalMs` 为后台实际采用的统一采样间隔，缺省时不提示。
+- `restored`：`{ "from", "firstShow", "awayMs", "backgroundIntervalMs", "pageAsked" }`，用于核对页面策略和恢复提示。`pageAsked` 为 `true` 时，表示窗口是为用户所选的页面打开的。`backgroundIntervalMs` 为后台实际采用的统一采样间隔，缺省时不提示。
 - `chartTime`：数值，输出 `ui-chart-step`。
 - `freezeChartGroups`：组为 `vitals`、`details`、`other`。
 
@@ -189,6 +191,7 @@
 | `desktopMonitor`、`taskbarMonitor` | 修改桌面监控、任务栏监控的设置 |
 | `thresholds` | 修改读数的阈值 |
 | `desktopMonitorMenu` | 如同在桌面监控的右键菜单中选择该项 |
+| `desktopMonitorStretch` | 如同拖动桌面监控的左右边缘调整宽度 |
 | `desktopCard` | 打开或关闭桌面监控某组读数的读数卡片 |
 | `taskbarPanel` | 打开、关闭或操作任务栏监控的面板 |
 | `taskbarPanelDrag` | 在任务栏监控的面板中拖动一项；仅模拟快照 |
@@ -212,7 +215,10 @@
 - `taskbarMonitor` 的 `names` 整体替换各读数在任务栏上的名称，按读数的保存写法为键，如 `{ "names": { "cpuTemperature": "核心" } }`。名称与在名称框中输入时同样整理：去掉首尾空白，最多 12 个字符；空名称与无法识别的读数被舍去。
 - `taskbarMonitor` 的 `trayOffset`、`startOffset` 分别设定托盘旁与任务栏左侧的偏移，100% 缩放下的像素，最大 4000，如 `{ "trayOffset": 120 }`。
 - `thresholds`：如同在组件页的阈值表中修改，经 `set_thresholds` 保存，表中的输入框随之显示新值。值如 `{ "limits": { "cpu": { "high": 30, "critical": 60, "hold": 3 } } }`；某项读数的值为 `null` 时恢复其默认值，`{ "reset": true }` 恢复全部默认值。`hold` 只能取 0、3、5 或 10，读数名称或取值无效时测试实例中止。模拟快照下同样执行。
-- `desktopMonitorMenu`：`topmost`、`locked`、`hide` 或 `look:list`、`look:curves`、`look:gauges`、`look:strip`。
+- `desktopMonitor` 的 `graphs`、`widen`、`retitle` 逐个设备组修改磁贴的图形、双倍宽度与标题，不影响未写出的组。键为 `cpu`、`memory` 等，指定设备时如 `gpu@<设备>`；`graphs` 与 `retitle` 的值为 `null` 时恢复默认。
+- `desktopMonitor` 的 `rename`、`swap` 逐项修改读数的名称与一对速率的先后，键为读数的保存写法。一对速率的第二项前加 `+`，如 `{ "rename": { "network": "收", "+network": "发" } }`；`rename` 的值为 `null` 时恢复默认。
+- `desktopMonitorMenu`：`topmost`、`locked`、`hide` 或 `look:tiles`、`look:matrix`、`look:list`、`look:curves`、`look:gauges`、`look:strip`。
+- `desktopMonitorStretch`：`{ "edge": "left" | "right", "width", "done" }`，如同把小窗口的左或右边缘拖到使其宽 `width` 物理像素处；`done` 为 `true` 时如同松开，宽度贴合后保存。
 - `desktopCard`：组的第一项读数的保存写法（如 `cpu`、`memory`），如同指针停在桌面监控的该组上，在小窗口旁打开其设备的读数卡片。其余与 `taskbarCard` 相同：不取得前台，已有监控的卡片时就地换为新的，没有卡片的组使卡片关闭。`false` 如同在小窗口上按下鼠标按键，关闭卡片。监控未显示该组时测试实例中止。
 - `taskbarPanelDrag`：`[[列表, 部分, 项], [列表, 部分, 项], 比例]`。从第一项的中心按下，分八步移到第二项高度的该比例处后松开；面板须已打开。
 - `taskbarDisplays`：`[{ "key", "name", "primary", "rect" }, …]`。组件页与面板列出这些显示器，任务栏监控为每台显示器建一条替身任务栏；空数组恢复系统的显示器。显示器改变时，主显示器的替身任务栏保留并改属新的主显示器，其余重建。
@@ -326,16 +332,18 @@
 | 字段 | 内容 |
 | --- | --- |
 | `page` | 当前页面，取值同 `page` 控制 |
+| `pageDirection` | 最近一次切换页面的滑入方向：`1` 为导航中靠后的页面，`-1` 为靠前的页面，`0` 为直接就位 |
 | `keyboardFocus` | 键盘焦点：标题栏搜索框为 `titleSearch`，各页搜索框为 `<页面>Search`，页面本身为 `page`，其他为 `other`，无焦点为 `null` |
 | `selectedRow` | 当前页选中行的标题，未选中时为 `null` |
 | `inspector` | 仅模拟快照：`opening` 窗口序号、`rows` 行数、`selectedRow` 选中索引、`columnWidths` 列宽；覆盖时保留，关闭后为 `null` |
 | `pickedRows` | 进程页同时选中的各行标题，按列表顺序；只选中一行或未选中时为空数组 |
+| `details` | 进程页详细信息面板的显示状态（`mode`）、是否显示（`shown`）、不透明度（`opacity`）与所示行的键（`subject`） |
 | `processTree` | 进程页的视图，以及列表的可见行与子行数、已展开的父行数、是否在搜索、各行标题、排序是否暂停与选中行是否整行可见（`selectedInView`） |
 | `treemap` | 分布视图的度量（`mode`）、图的尺寸（`panel`）、各块（`blocks`）与悬停卡片所指的块（`card`），其他视图为 `null` |
 | `visibility` | 当前页的**隐藏系统进程**是否开启，以及列表中进程的 PID |
 | `userGroups` | 按用户分组的方式、是否已分组、各会话的用户与分组标题 |
 | `vitals` | 进程页概况带是否显示、高度（`height`）、目标高度（`target`）与过渡是否结束（`settled`，见 [取整](#单位与模拟快照的取值)） |
-| `dialog` | 最上层对话框的种类、标题、位置与滚动，没有对话框时为 `null` |
+| `dialog` | 最上层对话框的种类、标题、位置与滚动，没有对话框时为 `null`；核心选择对话框另有 `cores`：限制方式、所选编号、能否应用与将提交的更改 |
 | `toasts` | 正在显示的通知文字 |
 | `star` | Star 提醒卡片是否显示，以及提醒是否开启 |
 | `pageBar` | 页面栏的紧凑等级、顶部选项卡是否只显示图标、窗口拾取是否进行中、准星按钮是否在**更多操作**左侧、视图按钮的左边缘 `viewsLeft`，以及侧栏的 `sideMarker` |
@@ -374,6 +382,7 @@
 | `skippedRequest` | 仅模拟快照：最近一次被跳过的命令及其参数，不含定时轮询的读取 |
 | `lastCopy` | 仅模拟快照：最近一次复制的文字 |
 | `tableCsv` | 仅模拟快照：选择导出时的默认文件名 `name` 与完整 CSV 文本 `content` |
+| `languagePlugins` | 语言插件：使用中的 `shown`、未能使用的原因 `problem`、已添加的 `listed`、是否等待保留 `trial`、实时预览的状态 `following` |
 | `configTransfer` | 仅模拟快照：配置导出或导入的动作 `action`、文件名或版本与配置 JSON `content` |
 
 </details>
@@ -390,14 +399,16 @@
 
 `sections.atTop` 为两页视野顶部所在的分组（`key`）及其顶边高出视野顶边的距离（`above`，保留一位小数），首个分组滚到顶时为负值。视野上方的内容变高或变矮时，页面保持该分组的位置，两项不变。
 
-### 监控、托盘与历史页字段
+### 规则窗口、监控、托盘与历史页字段
 
-`monitors`、`tray` 与 `history.pickerState` 导出监控、托盘浮层与历史范围对话框的诊断状态。完整字段定义见 `src-gpui/src/frontend/inspect.rs`（以及 `shell/taskbar.rs` 的投影），常用组摘要如下：
+`rules`、`editor`、`monitors`、`tray` 与 `history.pickerState` 导出规则窗口、监控的编辑窗口、监控、托盘浮层与历史范围对话框的诊断状态。完整字段定义见 `src-gpui/src/frontend/inspect.rs`（以及 `shell/taskbar.rs` 的投影），常用组摘要如下：
 
 | 组 | 主要字段 |
 | --- | --- |
-| `monitors` | 格式、读数、溢出、偏移、调整、悬停高亮、名称弹窗与 `desktop.spots` |
+| `rules` | 是否打开（`open`）、添加视图（`adding`）、所示规则（`shown`）、核心（`chosen`/`cores`/`map`）与刚删除的规则（`removed`） |
+| `editor` | `open`、所编辑的监控（`monitor`）、`tab`、展开的设备（`device`）、`names`、`devices` 与预览区域（`stage`） |
+| `monitors` | 格式、读数、溢出、偏移、调整、悬停高亮、名称与 `desktop.spots` |
 | `tray` | 浮层状态（`adjust`/`cut`/`detail`）、滑移位置（`gliding`/`rect`）与工作区滚动 |
 | `history.pickerState` | 自定义范围对话框状态：`range`、`column`、`picking` 与 `overview` |
 
-`monitors.taskbarReach` 按 100% 缩放像素报告监控位置，首次读取会触发监控此后 5 秒内计算，经一次刷新后为当前值。`monitors.taskbarLit` 报告物理像素高亮区；名称框输入在 `formValues` 中为 `taskbarName`，恢复默认锚点为 `taskbarName-reset`。
+`monitors.taskbarReach` 按 100% 缩放像素报告监控位置，首次读取会触发监控此后 5 秒内计算，经一次刷新后为当前值。`monitors.taskbarLit` 报告物理像素高亮区；编辑窗口中名称框的输入在 `formValues` 中为 `name-<读数>`，设备的名称为 `name-<设备>-device`，输入后立即保存。

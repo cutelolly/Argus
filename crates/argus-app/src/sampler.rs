@@ -742,7 +742,7 @@ impl Sampler {
                     if !epoch.current() {
                         continue;
                     }
-                    rules.observe(&snapshot.processes);
+                    rules.observe(&snapshot.processes, &snapshot.hardware.cpu);
                     if let Some(recorder) = &mut history {
                         recorder.record(&snapshot);
                     }

@@ -58,6 +58,7 @@ fn disk(index: u32) -> Disk {
             ssd: Some(true),
             removable: false,
             volumes: vec![],
+            driver: None,
         }),
         controller: Some("stornvme".into()),
         prev: None,

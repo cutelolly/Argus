@@ -81,14 +81,17 @@ pub(in crate::frontend) enum Answer {
     /// asked for when the samples have not told it.
     Signature(String),
     Inspector,
+    /// Frames of a power table that is not decoded, for the support report.
+    SmuSample,
     /// A disk's details, by its index.
     DiskDetails(u64),
     /// One hardware test's result, by the item and test kind key.
     HardwareTest(String),
 }
 
-/// The answers without a parameter, each with its name.
-const NAMED: [(Answer, &str); 37] = [
+/// 无参数的回答，各带其名称。
+const NAMED: [(Answer, &str); 38] = [
+    (Answer::SmuSample, "smuSample"),
     (Answer::Inspector, "inspector"),
     (Answer::Settings, "settings"),
     (Answer::Info, "info"),

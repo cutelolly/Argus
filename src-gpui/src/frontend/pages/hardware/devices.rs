@@ -1,4 +1,4 @@
-//! The device manager embedded under the hardware center: the device tree
+﻿//! The device manager embedded under the hardware center: the device tree
 //! (by class or by connection), filtering and hidden-device toggles, and the
 //! details pane with its tabs. Writes (enable, disable, remove, rescan) go
 //! through the privileged service and ask for confirmation first.
@@ -896,7 +896,7 @@ impl Desktop {
         );
     }
 
-    fn device_row(
+    fn hardware_device_row(
         &self,
         node: &DeviceNode,
         row_index: usize,
@@ -1013,7 +1013,7 @@ impl Desktop {
             .unwrap_or(&[]);
         let has_children = !child_list.is_empty();
         let expanded = self.hardware.devices.expanded_nodes.contains(&node.id);
-        rows.push(self.device_row(
+        rows.push(self.hardware_device_row(
             node,
             *row_index,
             depth,
@@ -1119,7 +1119,7 @@ impl Desktop {
                 rows.push(header.into_any_element());
                 if !collapsed {
                     for node in nodes {
-                        rows.push(self.device_row(node, row_index, 1, None, cx));
+                        rows.push(self.hardware_device_row(node, row_index, 1, None, cx));
                         row_index += 1;
                     }
                 }

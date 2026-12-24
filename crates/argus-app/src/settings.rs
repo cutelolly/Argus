@@ -183,12 +183,13 @@ pub struct TrayPatch {
 }
 
 pub use argus_core::monitors::{
-    ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_VALUE_COLOR, Decimals, DeskGrouping, DeskLayout,
-    DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit, MAX_AVERAGE, MAX_TASKBAR_NAME,
-    MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, Reading, TASKBAR_FONT_WEIGHTS, TaskbarMonitor,
-    TaskbarOffsets, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, font_family,
-    lenient_metrics, lenient_monitor, lenient_order, normalize_hex_color, parse_hex_color,
-    taskbar_name, taskbar_names, taskbar_swapped,
+    ColorMode, DEFAULT_LABEL_COLOR, DEFAULT_TILES_WIDTH, DEFAULT_VALUE_COLOR, DESK_ZOOM, Decimals,
+    DeskColumns, DeskGraph, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS,
+    Limit, MAX_AVERAGE, MAX_TASKBAR_NAME, MAX_TASKBAR_OFFSET, MONITOR_OPACITIES, Metric, Reading,
+    TASKBAR_FONT_WEIGHTS, TILES_WIDTH, TaskbarMonitor, TaskbarOffsets, TaskbarPlace, TaskbarSize,
+    TaskbarStyle, Thresholds, ValueFormat, desk_name_of, font_family, lenient_metrics,
+    lenient_monitor, lenient_order, normalize_hex_color, parse_hex_color, taskbar_name,
+    taskbar_names, taskbar_swapped,
 };
 
 /// 哪些发布算更新。
@@ -219,6 +220,11 @@ pub enum UpdateRoute {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub language: Language,
+    /// The language plugin whose texts stand in front of `language`'s, by
+    /// its id. What is not in this field or cannot be used leaves
+    /// `language`.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub language_plugin: Option<String>,
     pub theme: Theme,
     /// 最近完成或跳过的引导版本号；首次之前为 0。编号由 UI 决定
     /// （resources/desktop.json 中的 `onboardingVersion`）。
@@ -258,7 +264,7 @@ pub struct Settings {
     pub hotkey: String,
     /// 是否注册 `hotkey`；关闭注册时保留该组合键。
     pub hotkey_enabled: bool,
-    /// 优先级与效率模式规则，在程序启动时应用。
+    /// 优先级、效率模式与可用核心规则，在程序启动时应用。
     pub rules: Vec<ProcessRule>,
     /// 为历史页记录历史。
     pub history: bool,
@@ -299,6 +305,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Language::default(),
+            language_plugin: None,
             theme: Theme::default(),
             onboarding: 0,
             seen_version: String::new(),
@@ -481,6 +488,7 @@ impl Settings {
         if !MONITOR_OPACITIES.contains(&self.desktop_monitor.opacity) {
             self.desktop_monitor.opacity = 100;
         }
+        self.desktop_monitor.sanitize();
         if !MONITOR_OPACITIES.contains(&self.taskbar_monitor.opacity) {
             self.taskbar_monitor.opacity = 100;
         }
@@ -944,6 +952,16 @@ mod tests {
                 value_color_mode: ColorMode::Custom,
                 value_color: "#46CFF4".into(),
                 opacity: 70,
+                background: 45,
+                zoom: 120,
+                tiles_width: 500,
+                columns: DeskColumns::Double,
+                graph: DeskGraph::Bar,
+                graphs: [("memory".into(), DeskGraph::None)].into(),
+                wide: ["cpu".into()].into(),
+                titles: [("network".into(), "宽带".into())].into(),
+                names: [("+network".into(), "发".into())].into(),
+                swapped: ["network".into()].into(),
                 position: Some([10, 20]),
             },
             taskbar_monitor: TaskbarMonitor {

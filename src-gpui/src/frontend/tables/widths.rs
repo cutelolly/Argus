@@ -783,15 +783,18 @@ impl AutoWidths {
         } else {
             self.measure(text, Role::Cell, system, cx)
         };
-        // A process's type and category carry a dot and its gap before the
-        // label (`schema::cell_labels`).
-        let beside = if matches!(
-            field.kind,
-            CellKind::ProcessType | CellKind::ProcessCategory
-        ) {
-            super::schema::cell_labels(field.kind).2
-        } else {
-            0.
+        // 进程的类型与类别标签前都带一个圆点及其间距（`schema::cell_labels`）。
+        // 核心受限的进程在名称前有一条核心条。
+        let beside = match field.kind {
+            CellKind::ProcessType | CellKind::ProcessCategory => {
+                super::schema::cell_labels(field.kind).2
+            }
+            CellKind::Cores
+                if text != label("processes.cores.all") && text != label("format.missing") =>
+            {
+                cores::CELL_STRIP + cores::CELL_STRIP_GAP
+            }
+            _ => 0.,
         };
         content + beside + CELL_PADDING * 2.
     }

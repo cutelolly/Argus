@@ -30,6 +30,8 @@ pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// 导出时把 `&Settings::default()` 作为 `local` 传入，使稀疏序列化省略所有
 /// 被排除字段；导入时传入本机当前的 `Settings`，使本机值原样保留。
 pub fn keep_local(target: &mut Settings, local: &Settings) {
+    // The plugin itself is a file of this computer's.
+    target.language_plugin.clone_from(&local.language_plugin);
     target.onboarding = local.onboarding;
     target.seen_version.clone_from(&local.seen_version);
     target.history_dir.clone_from(&local.history_dir);
@@ -375,6 +377,7 @@ mod tests {
 
     fn custom_local_settings() -> Settings {
         let mut settings = Settings {
+            language_plugin: Some("contoso.nl".into()),
             onboarding: 3,
             seen_version: "0.8.0".into(),
             history_dir: Some(PathBuf::from(r"D:\LocalOnly\History")),
@@ -418,6 +421,7 @@ mod tests {
         assert_eq!(exported_settings["theme"], "dark");
         assert_eq!(exported_settings["closeToTray"], false);
         for key in [
+            "languagePlugin",
             "onboarding",
             "seenVersion",
             "historyDir",
@@ -682,6 +686,12 @@ mod tests {
             priority: Some(argus_core::actions::Priority::BelowNormal),
             efficiency: Some(true),
             enabled: true,
+            io_priority: Some(argus_core::actions::IoPriority::Low),
+            memory_priority: Some(argus_core::actions::MemoryPriority::Medium),
+            cores: Some(argus_core::rules::RuleCores {
+                affinity: true,
+                choice: argus_core::rules::CoreChoice::Efficient,
+            }),
         });
 
         let preferences = BTreeMap::from([

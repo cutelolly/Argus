@@ -1,6 +1,7 @@
 use super::*;
 use argus_core::monitors::TaskbarStyle;
 use argus_view_logic::taskbar_layout::Cell;
+use std::sync::MutexGuard;
 
 thread_local! {
     static RESIZES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -70,6 +71,9 @@ struct Fixture {
     worker: Worker,
     axis: usize,
     previous_dpi: windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
+    /// 监控器正在移动（`begin_adjusting`）时持有。`drop` 分离 worker 后释放，
+    /// worker 再写一次 `ADJUSTED`。
+    adjusting: Option<MutexGuard<'static, ()>>,
 }
 
 impl Fixture {
@@ -155,7 +159,19 @@ impl Fixture {
             worker,
             axis: usize::from(vertical),
             previous_dpi,
+            adjusting: None,
         }
+    }
+
+    /// The monitor begins being moved. What the interface hears of that
+    /// (`ADJUSTED`) is the whole process's, and tests run side by side: one
+    /// test at a time moves its monitor, until its fixture goes.
+    fn begin_adjusting(&mut self) {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        // A test that failed holding it leaves nothing to mend.
+        self.adjusting
+            .get_or_insert_with(|| SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
+        self.worker.adjusting = Some(adjust::Adjusting::default());
     }
 
     // Keep the simulated bar 48 DIPs thick so it draws curves even at
@@ -192,7 +208,7 @@ impl Fixture {
             self.host,
             &state,
             Instant::now(),
-            argus_core::i18n::locale().tag(),
+            argus_core::i18n::shown_tag(),
         );
     }
 
@@ -964,7 +980,7 @@ fn classic_bar_moved_by_hand_at_the_start_lies_where_it_was_moved_to() {
     // One reading, as long wherever it lies.
     Arc::make_mut(&mut bar.worker.shared.state.lock().unwrap().groups).truncate(1);
     let natural = bar.span();
-    bar.worker.adjusting = Some(adjust::Adjusting::default());
+    bar.begin_adjusting();
     bar.refresh();
     let adjusting = bar.worker.adjusting.as_ref().unwrap();
     assert_eq!(adjusting.side, Some(TaskbarPlace::Start));
@@ -1003,7 +1019,7 @@ fn toggles(host: HWND) -> usize {
 #[test]
 fn a_click_begun_on_the_monitor_being_moved_lets_the_pointer_go_and_shows_nothing() {
     let mut bar = Fixture::new(false);
-    bar.worker.adjusting = Some(adjust::Adjusting::default());
+    bar.begin_adjusting();
     bar.refresh();
     let window = bar.worker.window.unwrap();
     toggles(bar.host);

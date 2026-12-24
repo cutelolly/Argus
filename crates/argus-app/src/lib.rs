@@ -8,6 +8,7 @@ pub mod explorer;
 pub mod installer;
 pub mod installing;
 pub mod persist;
+pub mod plugins;
 pub mod ports;
 pub mod preferences;
 pub mod read_marker;

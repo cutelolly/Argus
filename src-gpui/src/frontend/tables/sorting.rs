@@ -165,7 +165,8 @@ impl SortColumn {
         }
     }
 
-    /// Text columns start ascending and figures descending, the useful first view.
+    /// Text columns start ascending and figures descending, the useful first
+    /// view; so do the cores, with the most limited processes on top.
     pub(in crate::frontend) fn descending_first(self) -> bool {
         match self {
             SortColumn::Process(column) => !matches!(
@@ -174,6 +175,7 @@ impl SortColumn {
                     | columns::Format::Text
                     | columns::Format::Identifier
                     | columns::Format::Timestamp
+                    | columns::Format::Cores
             ),
             SortColumn::Service(column) => column == ServiceSort::Pid,
             SortColumn::Startup(column) => column == StartupSort::Enabled,
