@@ -1088,8 +1088,11 @@ pub(crate) fn run(
                 scrollbar::style_library(is_dark, cx);
                 // Test instances stay at the bottom of the desktop (`keep_on_top`).
                 let on_top = prefs.get(caption::KEEP_ON_TOP, false) && !options.test;
-                let view =
-                    cx.new(|cx| Desktop::new(host.clone(), options.clone(), prefs, window, cx));
+                let view = cx.new(|cx| {
+                    argus_core::diagnostics::startup_phase("graphics.desktop_new", || {
+                        Desktop::new(host.clone(), options.clone(), prefs, window, cx)
+                    })
+                });
                 // The rules window and the monitors' editor draw the same
                 // state; their tasks and commands stay with this one.
                 cx.keep_in_window(view.entity_id(), window.window_handle().window_id());

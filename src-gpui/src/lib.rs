@@ -356,7 +356,9 @@ pub fn run() -> anyhow::Result<()> {
     };
     let task_path = local_data.join("tasks.json");
     let tasks = Arc::new(std::sync::Mutex::new(
-        argus_app::tasks_timeline::TaskTimeline::load(task_path),
+        argus_core::diagnostics::startup_phase("host.tasks_timeline", || {
+            argus_app::tasks_timeline::TaskTimeline::load(task_path)
+        }),
     ));
     let app_state = AppState {
         sampler,

@@ -665,6 +665,123 @@ fn curve_file_name(task_id: u64, chunk_index: usize) -> String {
     format!("task-{task_id}-{:04}.json", chunk_index + 1)
 }
 
+/// 单个任务加载完成的曲线数据与分片状态。
+struct TaskCurveLoad {
+    samples: Vec<TaskResourceSample>,
+    process_samples: Vec<TaskProcessSeries>,
+    overall: CurveSignature,
+    chunks: Vec<SavedChunkState>,
+}
+
+/// 读取并校验单个任务的全部分片，按编号顺序合并曲线。
+/// 任一环节校验失败时返回原因，由调用方记录日志并忽略该任务的曲线。
+fn load_task_curves(task_id: u64, files: &[(u32, PathBuf)]) -> Result<TaskCurveLoad, String> {
+    let mut verified_chunks = Vec::new();
+    let mut chunk_states = Vec::new();
+    let mut expected_prev = "0".repeat(64);
+    for (position, (number, file)) in files.iter().enumerate() {
+        let expected_index = (position + 1) as u32;
+        if *number != expected_index {
+            return Err(format!(
+                "分片编号不连续：期望 {}，实际 {}",
+                expected_index, number
+            ));
+        }
+        let bytes =
+            std::fs::read(file).map_err(|error| format!("读取失败 {}：{error}", file.display()))?;
+        let chunk = serde_json::from_slice::<TaskCurveChunk>(&bytes)
+            .map_err(|error| format!("解析失败 {}：{error}", file.display()))?;
+        if chunk.version != CURVE_CHUNK_VERSION
+            || chunk.task_id != task_id
+            || chunk.chunk_index != expected_index
+        {
+            return Err(format!("分片头信息不匹配：{}", file.display()));
+        }
+        let body = curve_chunk_body_loaded(&chunk)
+            .map_err(|error| format!("正文序列化失败 {}：{error}", file.display()))?;
+        let computed = integrity::hash_bytes(&body);
+        if chunk.hash != computed || chunk.prev_hash != expected_prev {
+            return Err(format!("哈希链不匹配：{}", file.display()));
+        }
+        let is_last = position + 1 == files.len();
+        if is_last {
+            match &chunk.integrity {
+                Some(block) => {
+                    if block.prev_hash != chunk.prev_hash
+                        || block.hash != chunk.hash
+                        || integrity::verify(block, &body) != IntegrityStatus::Valid
+                    {
+                        return Err(format!("最新分片签名校验失败：{}", file.display()));
+                    }
+                }
+                None => {
+                    // 兼容密钥暂不可用时写出的未签名分片：哈希链仍然校验，
+                    // 但记录告警。
+                    argus_core::diagnostics::warn(
+                        "task timeline",
+                        format!("task {task_id} 最新曲线分片缺少签名：{}", file.display()),
+                    );
+                }
+            }
+        }
+        let signature: ChunkSignature = (
+            chunk
+                .sample_runs
+                .iter()
+                .map(|run| (run.len(), run.last().map(|sample| sample.at)))
+                .collect(),
+            chunk
+                .process_runs
+                .iter()
+                .map(|run| {
+                    (
+                        run.pid,
+                        run.create_time,
+                        run.samples.len(),
+                        run.samples.last().map(|sample| sample.at),
+                    )
+                })
+                .collect(),
+        );
+        chunk_states.push(SavedChunkState {
+            signature,
+            hash: computed.clone(),
+            prev_hash: chunk.prev_hash.clone(),
+            signed: chunk.integrity.is_some(),
+        });
+        expected_prev = computed;
+        verified_chunks.push(chunk);
+    }
+    let mut samples = Vec::new();
+    let mut process_samples: Vec<TaskProcessSeries> = Vec::new();
+    let mut series_index: HashMap<(u32, i64), usize> = HashMap::new();
+    for chunk in verified_chunks {
+        for run in chunk.sample_runs {
+            samples.extend(run);
+        }
+        for run in chunk.process_runs {
+            let key = (run.pid, run.create_time);
+            if let Some(&index) = series_index.get(&key) {
+                process_samples[index].samples.extend(run.samples);
+            } else {
+                series_index.insert(key, process_samples.len());
+                process_samples.push(TaskProcessSeries {
+                    pid: run.pid,
+                    create_time: run.create_time,
+                    samples: run.samples,
+                });
+            }
+        }
+    }
+    let overall = curve_signature(&samples, &process_samples);
+    Ok(TaskCurveLoad {
+        samples,
+        process_samples,
+        overall,
+        chunks: chunk_states,
+    })
+}
+
 /// 任务曲线目录：与任务文件同级的 `tasks-curves`。
 fn curves_dir_for(task_path: &Path) -> PathBuf {
     task_path
@@ -953,166 +1070,102 @@ impl TaskTimeline {
     /// 内嵌曲线保持不动，下次保存时迁移到编号分片文件。
     fn attach_task_curves(&mut self, path: &Path) {
         let dir = curves_dir_for(path);
-        let mut loaded_states = Vec::new();
-        for task in &mut self.store.tasks {
-            if !task.samples.is_empty() || !task.process_samples.is_empty() {
-                continue;
-            }
-            let prefix = format!("task-{}-", task.id);
-            let mut files = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    if let Some(number) = name
-                        .strip_prefix(&prefix)
-                        .and_then(|rest| rest.strip_suffix(".json"))
-                        .and_then(|rest| rest.parse::<u32>().ok())
-                    {
-                        files.push((number, entry.path()));
-                    }
-                }
-            }
-            if files.is_empty() {
-                continue;
-            }
-            files.sort_by_key(|(number, _)| *number);
-            let mut verified_chunks = Vec::new();
-            let mut chunk_states = Vec::new();
-            let mut chain_error: Option<String> = None;
-            let mut expected_prev = "0".repeat(64);
-            for (position, (number, file)) in files.iter().enumerate() {
-                let expected_index = (position + 1) as u32;
-                if *number != expected_index {
-                    chain_error = Some(format!(
-                        "分片编号不连续：期望 {}，实际 {}",
-                        expected_index, number
-                    ));
-                    break;
-                }
-                let bytes = match std::fs::read(file) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        chain_error = Some(format!("读取失败 {}：{error}", file.display()));
-                        break;
-                    }
+        // 一次目录扫描按任务编号建立分片索引，避免每个任务各扫一遍目录。
+        let mut index: HashMap<u64, Vec<(u32, PathBuf)>> = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let Some(rest) = name
+                    .strip_suffix(".json")
+                    .and_then(|rest| rest.strip_prefix("task-"))
+                else {
+                    continue;
                 };
-                let chunk = match serde_json::from_slice::<TaskCurveChunk>(&bytes) {
-                    Ok(chunk) => chunk,
-                    Err(error) => {
-                        chain_error = Some(format!("解析失败 {}：{error}", file.display()));
-                        break;
-                    }
+                let Some((task_id, number)) = rest.split_once('-') else {
+                    continue;
                 };
-                if chunk.version != CURVE_CHUNK_VERSION
-                    || chunk.task_id != task.id
-                    || chunk.chunk_index != expected_index
-                {
-                    chain_error = Some(format!("分片头信息不匹配：{}", file.display()));
-                    break;
+                if let (Ok(task_id), Ok(number)) = (task_id.parse::<u64>(), number.parse::<u32>()) {
+                    index
+                        .entry(task_id)
+                        .or_default()
+                        .push((number, entry.path()));
                 }
-                let body = match curve_chunk_body_loaded(&chunk) {
-                    Ok(body) => body,
-                    Err(error) => {
-                        chain_error = Some(format!("正文序列化失败 {}：{error}", file.display()));
-                        break;
+            }
+        }
+        // 只有内存里还没有曲线的任务需要读取分片。
+        let pending: Vec<(u64, Vec<(u32, PathBuf)>)> = self
+            .store
+            .tasks
+            .iter()
+            .filter(|task| task.samples.is_empty() && task.process_samples.is_empty())
+            .filter_map(|task| {
+                let mut files = index.get(&task.id).cloned()?;
+                files.sort_by_key(|(number, _)| *number);
+                (!files.is_empty()).then_some((task.id, files))
+            })
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        // 各任务的分片彼此独立：按任务并行读取、解析、验签，再按任务顺序合并
+        // 回内存，结果与串行读取一致。线程数有上限，避免同时持有过多分片
+        // 推高启动峰值内存。
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 4)
+            .min(pending.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let pending_ref = &pending;
+        let next_ref = &next;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    loop {
+                        let position = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((task_id, files)) = pending_ref.get(position) else {
+                            break;
+                        };
+                        let loaded = load_task_curves(*task_id, files);
+                        let _ = sender.send((position, loaded));
                     }
-                };
-                let computed = integrity::hash_bytes(&body);
-                if chunk.hash != computed || chunk.prev_hash != expected_prev {
-                    chain_error = Some(format!("哈希链不匹配：{}", file.display()));
-                    break;
-                }
-                let is_last = position + 1 == files.len();
-                if is_last {
-                    match &chunk.integrity {
-                        Some(block) => {
-                            if block.prev_hash != chunk.prev_hash
-                                || block.hash != chunk.hash
-                                || integrity::verify(block, &body) != IntegrityStatus::Valid
-                            {
-                                chain_error =
-                                    Some(format!("最新分片签名校验失败：{}", file.display()));
-                                break;
-                            }
-                        }
-                        None => {
-                            // 兼容密钥暂不可用时写出的未签名分片：哈希链仍然校验，
-                            // 但记录告警。
-                            argus_core::diagnostics::warn(
-                                "task timeline",
-                                format!(
-                                    "task {} 最新曲线分片缺少签名：{}",
-                                    task.id,
-                                    file.display()
-                                ),
-                            );
-                        }
-                    }
-                }
-                let signature: ChunkSignature = (
-                    chunk
-                        .sample_runs
-                        .iter()
-                        .map(|run| (run.len(), run.last().map(|sample| sample.at)))
-                        .collect(),
-                    chunk
-                        .process_runs
-                        .iter()
-                        .map(|run| {
-                            (
-                                run.pid,
-                                run.create_time,
-                                run.samples.len(),
-                                run.samples.last().map(|sample| sample.at),
-                            )
-                        })
-                        .collect(),
-                );
-                chunk_states.push(SavedChunkState {
-                    signature,
-                    hash: computed.clone(),
-                    prev_hash: chunk.prev_hash.clone(),
-                    signed: chunk.integrity.is_some(),
                 });
-                expected_prev = computed;
-                verified_chunks.push(chunk);
             }
-            if let Some(reason) = chain_error {
-                argus_core::diagnostics::warn(
-                    "task timeline",
-                    format!("task {} 曲线分片校验失败，已忽略：{reason}", task.id),
-                );
+        });
+        drop(sender);
+        let mut results: Vec<Option<Result<TaskCurveLoad, String>>> =
+            (0..pending.len()).map(|_| None).collect();
+        for (position, loaded) in receiver {
+            results[position] = Some(loaded);
+        }
+        let mut loaded_states = Vec::new();
+        for ((task_id, _), loaded) in pending.into_iter().zip(results) {
+            let Some(loaded) = loaded else {
                 continue;
-            }
-            if verified_chunks.is_empty() {
+            };
+            let curves = match loaded {
+                Ok(curves) => curves,
+                Err(reason) => {
+                    argus_core::diagnostics::warn(
+                        "task timeline",
+                        format!("task {task_id} 曲线分片校验失败，已忽略：{reason}"),
+                    );
+                    continue;
+                }
+            };
+            let Some(task) = self.store.tasks.iter_mut().find(|task| task.id == task_id) else {
                 continue;
-            }
-            let mut series_index: HashMap<(u32, i64), usize> = HashMap::new();
-            for chunk in verified_chunks {
-                for run in chunk.sample_runs {
-                    task.samples.extend(run);
-                }
-                for run in chunk.process_runs {
-                    let key = (run.pid, run.create_time);
-                    if let Some(&index) = series_index.get(&key) {
-                        task.process_samples[index].samples.extend(run.samples);
-                    } else {
-                        series_index.insert(key, task.process_samples.len());
-                        task.process_samples.push(TaskProcessSeries {
-                            pid: run.pid,
-                            create_time: run.create_time,
-                            samples: run.samples,
-                        });
-                    }
-                }
-            }
-            let overall = curve_signature(&task.samples, &task.process_samples);
+            };
+            task.samples = curves.samples;
+            task.process_samples = curves.process_samples;
             loaded_states.push((
-                task.id,
+                task_id,
                 SavedCurveState {
-                    overall,
-                    chunks: chunk_states,
+                    overall: curves.overall,
+                    chunks: curves.chunks,
                 },
             ));
         }
