@@ -28,7 +28,23 @@ pub const AI_VENDOR_DOMAINS: &[(&str, &[&str])] = &[
     ("xAI", &["x.ai", "grok.com", "api.x.ai"]),
     ("Cohere", &["cohere.com", "api.cohere.com"]),
     ("Groq", &["groq.com", "api.groq.com"]),
+    // ---- 以下为最初内置程序列表中、此前缺失域名的厂商 ----
+    ("Antigravity", &["antigravity.google", "antigravity.com"]),
+    ("Cursor", &["cursor.com", "cursor.sh", "cursorapi.com", "anysphere.com"]),
+    ("Kiro", &["kiro.dev", "q.us-east-1.amazonaws.com", "q.eu-central-1.amazonaws.com"]),
+    ("Trae", &["trae.ai", "trae.com.cn"]),
+    ("Copilot", &["github.com", "githubcopilot.com", "copilot.microsoft.com"]),
+    ("Chatbox", &["chatboxai.app", "chatboxai.com"]),
+    ("Cherry Studio", &["cherry-ai.com", "cherrystudio.ai"]),
+    ("Jan", &["jan.ai", "jan.xyz"]),
+    ("Msty", &["msty.ai", "msty.app"]),
+    ("GPT4All", &["gpt4all.io", "gpt4all.ai"]),
+    ("Ollama", &["ollama.com", "ollama.ai"]),
+    ("LM Studio", &["lmstudio.ai", "lmstudio.gg"]),
+    ("Aider", &["aider.chat"]),
 ];
+
+
 
 /// 判断某域名是否属于某个 AI 厂商（按后缀匹配子域名）。
 /// 返回命中的厂商展示名，未命中返回 None。
