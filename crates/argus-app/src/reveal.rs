@@ -1,64 +1,60 @@
-//! "Open file location": shows a file selected in its folder, in the program
-//! that opens folders for this account.
+//! "打开文件所在位置"：在为本账户打开文件夹的那个程序里，把文件在其所在
+//! 文件夹中选中。
 //!
-//! Running `explorer.exe /select,` always opens File Explorer, and a
-//! replacement such as Directory Opus never sees a process start. The shell's
-//! `SHOpenFolderAndSelectItems` opens the folder with the default verb of the
-//! `Directory` class, then `Folder`, as a double-click on a folder does, and a
-//! replacement that registers its windows with the shell gets the file
-//! selected too. While File Explorer opens folders, `explorer /select` stays.
+//! 运行 `explorer.exe /select,` 总是打开文件资源管理器，而 Directory Opus
+//! 这类替换程序永远收不到进程启动。外壳的 `SHOpenFolderAndSelectItems` 会按
+//! `Directory` 类、再到 `Folder` 类的默认动词打开文件夹，正如双击文件夹时
+//! 一样；向外壳注册了窗口的替换程序也能让文件被选中。只要文件资源管理器还在
+//! 打开文件夹，`explorer /select` 就保留下来。
 //!
-//! The shell call runs in a helper process (`--argus-reveal`):
-//! - With a replacement that registers no window with the shell, it can wait
-//!   about 20 s and then return `E_ABORT`. Selection is then unconfirmed,
-//!   even if a folder window opened.
-//! - From an elevated process it starts the replacement elevated, so an
-//!   elevated Argus starts the helper with standard rights.
-//! - A registered program that no longer exists makes it show a message box
-//!   and wait on it. Such a handler is found beforehand, and File Explorer
-//!   opens instead; the helper ends itself after `HELPER_LIMIT` regardless.
+//! 该外壳调用在一个助手进程（`--argus-reveal`）中运行：
+//! - 对于不向外壳注册窗口的替换程序，它可能等待约 20 秒后返回 `E_ABORT`。
+//!   此时选中状态未确认，即使文件夹窗口已经打开。
+//! - 从已提权进程中调用会以提权方式启动替换程序，因此已提权的 Argus 以标准
+//!   权限启动助手。
+//! - 已注册但已不存在的程序会让它弹出消息框并等待。这样的处理器会被事先查出，
+//!   改由文件资源管理器打开；无论如何，助手在 `HELPER_LIMIT` 后自行退出。
 
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
 
-/// `argus.exe --argus-reveal <path as hex UTF-8>`. Hex keeps the path clear
-/// of the quoting and environment expansion of `tasks::launch`: a file name
-/// may contain `%`.
+/// `argus.exe --argus-reveal <路径的十六进制 UTF-8 形式>`。十六进制使路径避开
+/// `tasks::launch` 的引号处理与环境变量展开：文件名可能包含 `%`。
 #[cfg(any(windows, test))]
 const HELPER_ARG: &str = "--argus-reveal";
 
-/// The delegate of File Explorer's own `open` verb on `Folder`.
+/// 文件资源管理器在 `Folder` 类上自带 `open` 动词的 delegate。
 #[cfg(any(windows, test))]
 const EXPLORER_DELEGATE: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
 
-/// `HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)`: the class leaves the default
-/// verb to the next class (`Directory` on a fresh install).
+/// `HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)`：该类把默认动词留给下一个类
+/// （全新安装时为 `Directory`）。
 #[cfg(any(windows, test))]
 const NO_ASSOCIATION: u32 = 0x8007_0483;
 
-/// Which program opens folders.
+/// 哪个程序打开文件夹。
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Handler {
     Explorer,
-    /// Another file manager.
+    /// 另一个文件管理器。
     Replaced,
-    /// Nothing usable is registered (lookup code): File Explorer stands in.
+    /// 没有可用的注册（查找错误码）：以文件资源管理器顶替。
     Unusable(u32),
 }
 
-/// What the association lookup found for the default verb of one class.
+/// 关联查找针对某个类的默认动词查到的结果。
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Lookup {
-    /// The program the verb runs, or the lookup's error code.
+    /// 该动词运行的程序，或查找的错误码。
     program: Result<String, u32>,
-    /// The COM object the verb runs instead of its command, if any.
+    /// 该动词运行的 COM 对象（替代其命令），若有。
     delegate: Option<String>,
 }
 
-/// The handler of the first class that names one. A delegate takes
-/// precedence over the command, as it does when the shell runs the verb.
+/// 第一个给出处理器的类的处理器。delegate 优先于命令，正如外壳运行该动词时
+/// 一样。
 #[cfg(any(windows, test))]
 fn classify(lookups: impl IntoIterator<Item = Lookup>, explorer: &str) -> Handler {
     for lookup in lookups {
@@ -79,7 +75,7 @@ fn classify(lookups: impl IntoIterator<Item = Lookup>, explorer: &str) -> Handle
     Handler::Unusable(NO_ASSOCIATION)
 }
 
-/// `explorer` is the full path of the system's File Explorer.
+/// `explorer` 是系统文件资源管理器的完整路径。
 #[cfg(any(windows, test))]
 fn is_explorer(program: &str, explorer: &str) -> bool {
     program.eq_ignore_ascii_case(explorer) || program.eq_ignore_ascii_case("explorer.exe")
@@ -110,8 +106,8 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The path a helper's arguments (after the program name) carry: `None`
-/// when they are not a helper's, `Some(None)` when they are malformed.
+/// 助手参数（程序名之后）携带的路径：不是助手的参数时为 `None`，格式错误时
+/// 为 `Some(None)`。
 #[cfg(any(windows, test))]
 fn helper_path(mut args: impl Iterator<Item = OsString>) -> Option<Option<String>> {
     if args.next()?.to_str() != Some(HELPER_ARG) {
@@ -159,16 +155,16 @@ mod native {
     use super::{HELPER_ARG, Handler, Lookup, classify, encode, helper_path};
     use crate::tasks::{Handle, quote};
 
-    /// Longer than the shell waits for a replacement's window (about 20 s).
+    // 比外壳等待替换程序窗口的时长（约 20 秒）更长。
     const HELPER_LIMIT: Duration = Duration::from_secs(60);
-    /// `ERROR_TIMEOUT`: the helper gave up waiting on the shell.
+    // `ERROR_TIMEOUT`：助手等待外壳超时放弃。
     const EXIT_TIMEOUT: i32 = 1460;
-    /// `ERROR_INVALID_PARAMETER`.
+    // `ERROR_INVALID_PARAMETER`。
     const EXIT_ARGUMENTS: i32 = 87;
-    // Tag a recovered shell failure as an application exit code, keeping the
-    // system HRESULT's facility and code. Never mistake a crash for success.
+    // 把恢复后的外壳失败标记为应用退出码，保留系统 HRESULT 的设施与代码。
+    // 绝不把崩溃误判为成功。
     const FALLBACK_USED: u32 = 0x6000_0000;
-    // CreateProcessW failed: the low word holds its Win32 error.
+    // CreateProcessW 失败：低字保存其 Win32 错误。
     const FALLBACK_FAILED: u32 = 0x2001_0000;
 
     struct Apartment(bool);
@@ -222,8 +218,7 @@ mod native {
         }
     }
 
-    /// Read on a thread of its own with COM set up, not on the caller's
-    /// thread pool.
+    // 在带 COM 初始化的独立线程上读取，而不在调用方的线程池上。
     fn folder_handler() -> Handler {
         let Ok(explorer) = crate::explorer::system_explorer() else {
             return Handler::Unusable(E_FAIL.0 as u32);
@@ -239,12 +234,10 @@ mod native {
             .unwrap_or(Handler::Unusable(E_FAIL.0 as u32))
     }
 
-    /// Starts `command` without waiting for it. Unlike `std::process`, no
-    /// inheritable handle of this process goes along (such as the output
-    /// pipe of the dev script), as a helper may wait on the shell for a
-    /// while. No console either: a development build is a console program.
-    /// It runs in the system directory, not in Argus's (often its own
-    /// folder, which an update replaces).
+    // 启动 `command` 但不等待它。与 `std::process` 不同，本进程的可继承句柄
+    // （比如开发脚本的输出管道）不随其继承，因为助手可能在外壳上等一阵。
+    // 也不带控制台：开发构建是控制台程序。它在系统目录运行，不在 Argus 目录
+    // （通常是它自己的文件夹，更新时会被替换）。
     fn start(command: &str) -> std::io::Result<Handle> {
         let mut line = wide(command);
         let mut directory = [0u16; 1024];
@@ -275,7 +268,7 @@ mod native {
         }
         .map_err(|error| {
             let code = error.code().0 as u32;
-            // A Win32 error as its own code, for the system's message.
+            // Win32 错误以其自身代码呈现，便于查到系统消息。
             let code = if code & 0xffff_0000 == 0x8007_0000 {
                 code & 0xffff
             } else {
@@ -287,15 +280,14 @@ mod native {
         Ok(Handle(process.hProcess))
     }
 
-    /// File Explorer with the file selected. Paths cannot contain `"`, and
-    /// explorer takes the `/select,"path"` form verbatim.
+    // 文件资源管理器并选中文件。路径不能包含 `"`，而 explorer 原样接受
+    // `/select,"path"` 形式。
     fn explorer_select(path: &str) -> std::io::Result<()> {
         let explorer = crate::explorer::system_explorer().unwrap_or_else(|_| "explorer.exe".into());
         start(&format!("{} /select,\"{path}\"", quote(&explorer))).map(drop)
     }
 
-    /// A direct launch retains the exact process handle. The standard-rights
-    /// task launcher reports only whether it started the command.
+    // 直接启动可保留准确的进程句柄；标准权限的任务启动器只报告是否启动成功。
     fn start_helper(program: PathBuf, path: &str) -> std::io::Result<Option<Handle>> {
         let program = program
             .to_str()
@@ -348,8 +340,8 @@ mod native {
                 log::info!("open file location: stage={stage:?}; hresult=0x{hresult:08X}");
                 Ok(())
             }
-            // The replacement usually opened the folder; only its window was not
-            // found. A late error would be a false alarm, so log it only.
+            // 替换程序通常已经打开了文件夹；只是没找到它的窗口。晚到的错误会
+            // 是误报，因此只记日志。
             Stage::Aborted => {
                 argus_core::diagnostics::warn(
                     "open file location",
@@ -393,8 +385,8 @@ mod native {
             Handler::Explorer => explorer_select(path),
             Handler::Replaced => match helper().and_then(|program| start_helper(program, path)) {
                 Ok(Some(process)) => {
-                    // Let the watchdog report its own timeout first, but bound
-                    // the wait even if the helper never reaches its entry point.
+                    // 先让看门狗报告它自己的超时，但即使助手从未到达入口点，
+                    // 也要给等待加上上限。
                     let (stage, hr) = wait_helper(process.0, HELPER_LIMIT + Duration::from_secs(5));
                     report(stage, hr)
                 }
@@ -420,7 +412,7 @@ mod native {
         }
     }
 
-    /// The shell's own "show in folder".
+    // 外壳自带的"在文件夹中显示"。
     fn select_in_folder(path: &str) -> Result<(), Failure> {
         let _apartment = Apartment::enter();
         let name = wide(path);
@@ -433,9 +425,9 @@ mod native {
     }
 
     enum Failure {
-        /// The path names nothing (any more).
+        // 该路径（已）不指向任何东西。
         Parse(i32),
-        /// The shell could not show it.
+        // 外壳无法把它显示出来。
         Show(i32),
     }
 
@@ -450,8 +442,8 @@ mod native {
         match result {
             Ok(()) => 0,
             Err(Failure::Parse(code)) => code,
-            // A replacement may already have a window, or the user dismissed
-            // a prompt. Preserve the result without opening a second folder.
+            // 替换程序可能已有窗口，或用户关闭了某个提示。保留该结果，不打开
+            // 第二个文件夹。
             Err(Failure::Show(code))
                 if code == E_ABORT.0 || code == ERROR_CANCELLED.to_hresult().0 =>
             {
@@ -464,14 +456,13 @@ mod native {
         }
     }
 
-    /// The helper exits before native window, single-instance or settings setup.
+    // 助手在原生窗口、单实例或设置初始化之前退出。
     pub fn run_mode() -> Option<i32> {
         let path = helper_path(std::env::args_os().skip(1))?;
         let Some(path) = path else {
             return Some(EXIT_ARGUMENTS);
         };
-        // The shell may wait on a window that never registers, or on a
-        // message box: do not stay behind for it.
+        // 外壳可能在等待一个从不注册的窗口，或一个消息框：不要为此干等。
         std::thread::spawn(|| {
             std::thread::sleep(HELPER_LIMIT);
             std::process::exit(EXIT_TIMEOUT);
@@ -575,12 +566,12 @@ mod native {
             assert!(query(&wide("Argus.Reveal.NoSuchClass"), ASSOCSTR_EXECUTABLE).is_err());
         }
 
-        /// Opens a folder window: for a lab machine whose folder handler the
-        /// run sets up, with `ARGUS_REVEAL_PROGRAM` naming an `argus.exe` to
-        /// run as the helper and `ARGUS_REVEAL_PATH` the file to show.
-        /// Elevated, `tasks::launch` runs this test program as its own
-        /// helper, which refuses the arguments, so File Explorer opens: check
-        /// that path with `argus.exe --argus-run-task` instead.
+        // 打开一个文件夹窗口：在实验机上由运行环境设置好文件夹处理器，用
+        // `ARGUS_REVEAL_PROGRAM` 指定作为助手运行的 `argus.exe`，用
+        // `ARGUS_REVEAL_PATH` 指定要显示的文件。提权时，`tasks::launch` 会把本
+        // 测试程序当作自己的助手运行，而它会拒绝这些参数，因此改由文件资源
+        // 管理器打开：要走那条路径，改用
+        // `argus.exe --argus-run-task` 检查。
         #[test]
         #[ignore = "opens a folder window on the desktop"]
         fn lab_open_file_location() {
@@ -617,8 +608,8 @@ mod tests {
 
     #[test]
     fn a_fresh_install_opens_folders_with_file_explorer() {
-        // `Directory` defers to `Folder`, whose `open` verb is File
-        // Explorer's command and delegate (read on Windows 11 26H2).
+        // `Directory` 把默认动词让给 `Folder`，后者的 `open` 动词是文件资源
+        // 管理器自己的命令和 delegate（在 Windows 11 26H2 上读到的）。
         let folder = Lookup {
             program: Ok(r"C:\WINDOWS\Explorer.exe".into()),
             delegate: Some(EXPLORER_DELEGATE.to_uppercase()),
@@ -638,7 +629,7 @@ mod tests {
             Handler::Replaced
         );
         assert_eq!(classify([deferred(), opus], EXPLORER), Handler::Replaced);
-        // A verb that runs a COM object instead of a command.
+        // 动词运行的是 COM 对象而非命令。
         let delegated = Lookup {
             program: Err(NO_ASSOCIATION),
             delegate: Some("{00000000-0000-0000-0000-00000000a5a5}".into()),
@@ -647,7 +638,7 @@ mod tests {
             classify([delegated, program(EXPLORER)], EXPLORER),
             Handler::Replaced
         );
-        // The delegate runs, not the command beside it.
+        // 运行的是 delegate，不是旁边的命令。
         let command_only = Lookup {
             program: Ok(r"C:\Tools\fm.exe".into()),
             delegate: Some(EXPLORER_DELEGATE.into()),
@@ -707,7 +698,7 @@ mod tests {
             &[HELPER_ARG, "4"],
             &[HELPER_ARG, "+1"],
             &[HELPER_ARG, "zz"],
-            // Not UTF-8.
+            // 不是合法的 UTF-8。
             &[HELPER_ARG, "ff"],
             &[HELPER_ARG, "41", "42"],
         ] {
