@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import assert from "node:assert/strict";
 import { physicalPixelsMatch, summarizeFrames } from "./perf-frames.mjs";
+import { artifactPath } from "./lib/build-layout.mjs";
 import { cleanupTestProfile, panics, testDirectories } from "./lib/owned-test.mjs";
 import { outdatedSize, windowProbe } from "./lib/window-probe.mjs";
 import { repeatUntil, waitForLayout } from "./lib/perf-steps.mjs";
@@ -23,7 +24,7 @@ const output = resolve("target/native-validation", label);
 const logs = [];
 mkdirSync(output, { recursive: true });
 const executable = resolve(output, "argus.exe");
-const sourceExecutable = resolve(input ?? "target/release/argus.exe");
+const sourceExecutable = resolve(input ?? artifactPath(root, "release", "argus.exe"));
 copyFileSync(sourceExecutable, executable);
 if (process.env.ARGUS_PROBE_STACK_FILE && existsSync(resolve(dirname(sourceExecutable), "argus.pdb")))
   copyFileSync(resolve(dirname(sourceExecutable), "argus.pdb"), resolve(output, "argus.pdb"));

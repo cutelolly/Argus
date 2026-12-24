@@ -11,6 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { artifactPath } from "./lib/build-layout.mjs";
 import { cleanupTestProfile, panics, testDirectories } from "./lib/owned-test.mjs";
 import {
   applyAllowlist,
@@ -67,7 +68,7 @@ writeFileSync(
   JSON.stringify({ language, theme: option("--theme", "dark"), closeToTray: false, updateCheck: false, ...needs.settings }),
 );
 // The development build is enough to look at the interface; measure with --release.
-const source = option("--executable", flag("--release") ? "target/release/argus.exe" : "target/debug/argus.exe");
+const source = option("--executable", artifactPath(root, flag("--release") ? "release" : "dev", "argus.exe"));
 assert(existsSync(source), `${source} is missing: build it first`);
 // The instance runs a copy, so that a rebuild meanwhile neither waits on nor
 // replaces it. The copy is removed afterwards (it is the bulk of the output)

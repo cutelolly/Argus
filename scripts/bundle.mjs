@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { artifactDir, artifactPath } from "./lib/build-layout.mjs";
 import { installerStrings } from "./lib/installer-locales.mjs";
 import { cleanupTestProfile } from "./lib/owned-test.mjs";
 import { verifyComctl32Imports } from "./lib/pe-imports.mjs";
@@ -112,8 +113,8 @@ export function bundle(argv = process.argv.slice(2)) {
   const metadata = JSON.parse(readFileSync(join(root, "resources/app.json"), "utf8"));
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   if (version !== metadata.version) throw Error("Application version metadata differs");
-  const profileDir = target.cross ? join(root, "target", target.rustTarget, "release") : join(root, "target/release");
-  const binary = join(profileDir, "argus.exe");
+  const profileDir = artifactDir(root, "release", target.arch);
+  const binary = artifactPath(root, "release", "argus.exe", target.arch);
   const image = readFileSync(binary);
   verifyPeArchitecture(image, target.arch);
   verifyComctl32Imports(image, readFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "comctl32.dll")));

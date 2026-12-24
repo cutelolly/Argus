@@ -12,6 +12,7 @@ import { join, parse, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { GROUPS, cargoArgs, environmentOf, outcomes, placeholders, splitToken, unmet } from "./lib/live-tests.mjs";
+import { artifactPath } from "./lib/build-layout.mjs";
 import { currentSid, elevated, registryValue, requireDisposable, shellElevationType } from "./lib/machine-smoke.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -68,9 +69,9 @@ const facts = {
 const runnable = chosen.filter((group) => !unmet(group, { ...facts, values: { ...facts.values, argus: "later" } }));
 if (placeholders(runnable).has("argus")) {
   // The development build, as `cargo build -p argus` makes it.
-  const built = spawnSync("cargo", ["build", "--locked", "-p", "argus", "--bin", "argus"], { stdio: "inherit", windowsHide: true });
-  assert.equal(built.status, 0, "cargo build -p argus failed");
-  facts.values.argus = resolve("target/debug/argus.exe");
+  const built = spawnSync(process.execPath, ["scripts/build.mjs", "--dev", "--skip-check"], { stdio: "inherit", windowsHide: true });
+  assert.equal(built.status, 0, "development build failed");
+  facts.values.argus = artifactPath(root, "dev", "argus.exe");
 }
 console.log(`elevated: ${facts.elevated}; split token: ${facts.splitToken}; second volume: ${facts.values.secondVolume ?? "none"}`);
 

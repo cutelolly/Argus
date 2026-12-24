@@ -1,17 +1,34 @@
-// Build the native host after its embedded task manager helpers.
+// 构建原生宿主程序及其内嵌的任务管理器辅助程序。
 //
-//   node scripts/build.mjs [--arch x64|arm64] [--installer | --bundle-only] [--skip-helpers]
-//   node scripts/build.mjs [--arch x64|arm64] --quick   target/[<triple>/]quick/argus.exe
+//   node scripts/build.mjs [--dev | --quick] [--arch x64|arm64] [--skip-check]
+//     [--run] [--installer | --bundle-only] [--skip-helpers]
 //
-// Pre-checks before any cargo invocation:
-//   1. free disk space >= budget + safety margin
-//   2. `cargo check --locked` passes (catches syntax/type errors fast, no codegen)
-// Post-build: schedules a background cache sweep that keeps each profile within
-// its budget (see scripts/lib/build-cache.mjs budgets).
-import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+// 所有构建模式共用这一条管线与同一套产物目录：
+//   dev（debug 配置）       -> target/argus/dev/argus.exe（及 argus-service.exe）
+//   quick（quick 配置）     -> target/argus/quick/argus.exe（及 argus-service.exe）
+//   release（release 配置，默认） -> target/argus/release/argus.exe（及 ...）
+// 每次构建都会写入 target/argus/<模式>/build-info.json，记录版本、git 状态、
+// 编译器与组件版本。启动器和验证脚本统一通过 scripts/lib/build-layout.mjs 取路径。
+//
+// quick/release 构建前的预检查：
+//   1. 磁盘剩余空间不小于配置预算加安全余量
+//   2. `cargo check --locked` 通过（快速发现语法/类型错误，不生成代码）
+// 构建后：在后台调度缓存清理，各 profile 的预算见 scripts/lib/build-cache.mjs。
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { automaticAllowed, budgets, scheduleSweep } from "./lib/build-cache.mjs";
+import {
+  MODE_PROFILE,
+  artifactDir,
+  artifactPath,
+  buildInfoPath,
+  buildVersion,
+  compilerInfo,
+  componentVersions,
+  findTool,
+  gitState,
+} from "./lib/build-layout.mjs";
 import { t } from "./lib/console-language.mjs";
 import { parseArchFlag, resolveWindowsTarget } from "./lib/windows-target.mjs";
 
@@ -26,23 +43,26 @@ const run = (program, argv, { checkEmpty = false } = {}) => {
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
 
+const dev = args.has("--dev");
 const quick = args.has("--quick");
-if (quick && (args.has("--installer") || args.has("--bundle-only")))
-  throw new Error("a quick build is not packaged");
+if (dev && quick) throw new Error("--dev 与 --quick 只能选一个，默认是 release 构建");
+if (dev && (args.has("--installer") || args.has("--bundle-only")))
+  throw new Error("开发构建不能用于打包");
 
-const profileName = quick ? "quick" : "release";
+const mode = dev ? "dev" : quick ? "quick" : "release";
+const profileName = MODE_PROFILE[mode];
 const budgetGiB = budgets[profileName];
-const safetyGiB = 2; // keep this free after the build on top of the profile budget
+const safetyGiB = 2; // 在 profile 预算之外额外保留的安全余量
+const cargo = findTool("cargo");
+const rustc = findTool("rustc");
 
-// ---- Pre-check 1: disk space ----
-// Node does not expose a portable `df`, so we stat a known file and trust the
-// platform-specific Free value is a good enough signal. On Windows `statSync`
-// returns size=0 for directories; instead look at an existing file we know.
+// ---- 预检查 1：磁盘空间 ----
+// Node 没有跨平台的磁盘剩余空间接口，这里先确认项目目录存在，
+// 再通过 Windows 的 wmic 查询所在盘符的 FreeSpace。
 function diskFreeGiB() {
   try {
-    const cwdStat = statSync(root);
-    // Windows drives expose .blksize/.blocks via stat on some builds but
-    // Node 26+ has no portable .free. Use spawn one-liner.
+    statSync(root);
+    // Windows 下通过一次 wmic 调用读取剩余空间。
     return diskFreeGiBWindows();
   } catch {
     return Infinity;
@@ -77,31 +97,79 @@ if (freeGiB < needGiB) {
   );
 }
 
-// ---- Pre-check 2: cargo check before full build ----
-// `cargo check --locked` runs the same type-checks as `cargo build` but skips
-// codegen, so it is ~10× faster than a full rebuild. Any syntax/type error
-// surfaces here first, avoiding a long release build that only fails at the end.
-if (!args.has("--skip-helpers")) {
-  console.log(t("[预检查] cargo check argus-service", "[pre-check] cargo check argus-service"));
-  run("cargo", ["check", "--locked", ...(target.cross ? ["--target", target.rustTarget] : []), "-p", "argus-service"]);
+// ---- 预检查 2：完整构建前先执行 cargo check ----
+// 开发模式会在每次修改后重建，为保持响应速度不做单独检查；
+// quick/release 构建仍然先检查。
+if (!dev && !args.has("--skip-check")) {
+  if (!args.has("--skip-helpers")) {
+    console.log(t("[预检查] cargo check argus-service", "[pre-check] cargo check argus-service"));
+    run(cargo, ["check", "--locked", ...(target.cross ? ["--target", target.rustTarget] : []), "-p", "argus-service"]);
+  }
+  console.log(t("[预检查] cargo check argus", "[pre-check] cargo check argus"));
+  run(cargo, ["check", "--locked", ...(target.cross ? ["--target", target.rustTarget] : []), "-p", "argus"]);
 }
-console.log(t("[预检查] cargo check argus", "[pre-check] cargo check argus"));
-run("cargo", ["check", "--locked", ...(target.cross ? ["--target", target.rustTarget] : []), "-p", "argus"]);
 
-// ---- Build ----
-const profile = quick ? ["--profile", "quick"] : ["--release"];
+// ---- 编译 ----
+const profile = dev ? [] : quick ? ["--profile", "quick"] : ["--release"];
 const targetArgs = target.cross ? ["--target", target.rustTarget] : [];
 if (!args.has("--bundle-only")) {
   if (!args.has("--skip-helpers"))
-    run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus-service", "--bins"]);
-  run("cargo", ["build", "--locked", ...targetArgs, ...profile, "-p", "argus", "--bin", "argus"]);
+    run(cargo, ["build", "--locked", ...targetArgs, ...profile, "-p", "argus-service", "--bins"]);
+  run(cargo, ["build", "--locked", ...targetArgs, ...profile, "-p", "argus", "--bin", "argus"]);
 }
+
+// ---- 发布到统一的产物目录 ----
+const profileDir = target.cross
+  ? join(root, "target", target.rustTarget, profileName)
+  : join(root, "target", profileName);
+const outputDir = artifactDir(root, mode, target.arch);
+if (!args.has("--bundle-only")) {
+  mkdirSync(outputDir, { recursive: true });
+  const artifacts = [];
+  for (const name of ["argus.exe", "argus-service.exe"]) {
+    const source = join(profileDir, name);
+    if (!existsSync(source)) continue;
+    copyFileSync(source, artifactPath(root, mode, name, target.arch));
+    artifacts.push(name);
+  }
+  const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const git = gitState(root);
+  const { version, build } = buildVersion(root, packageJson.version);
+  const info = {
+    schema: 1,
+    mode,
+    profile: profileName,
+    arch: target.arch,
+    target: target.rustTarget ?? null,
+    version,
+    build,
+    commit: git.commit,
+    dirty: git.dirty,
+    builtAt: new Date().toISOString(),
+    outputDir,
+    sourceDir: profileDir,
+    compiler: compilerInfo(cargo, rustc),
+    components: componentVersions(root),
+    artifacts,
+  };
+  writeFileSync(buildInfoPath(root, mode, target.arch), JSON.stringify(info, null, 2) + "\n");
+  console.log(t(`[产物] ${mode}: ${outputDir}`, `[artifacts] ${mode}: ${outputDir}`));
+  if (args.has("--run")) {
+    spawn(artifactPath(root, mode, "argus.exe", target.arch), [], {
+      cwd: root,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    }).unref();
+  }
+}
+
 if (args.has("--installer") || args.has("--bundle-only"))
   run(process.execPath, ["scripts/bundle.mjs", "--arch", target.arch]);
 
-// ---- Post-build: schedule background cache sweep ----
-// Only runs outside CI when no CARGO_TARGET_DIR override is in effect
-// (see scripts/lib/build-cache.mjs automaticAllowed).
+// ---- 构建后：调度后台缓存清理 ----
+// 仅在非 CI 且没有设置 CARGO_TARGET_DIR 时执行
+// （判断逻辑见 scripts/lib/build-cache.mjs 的 automaticAllowed）。
 if (automaticAllowed(process.env)) {
   try {
     scheduleSweep();
@@ -110,7 +178,7 @@ if (automaticAllowed(process.env)) {
       `[post-build] Background cache sweep scheduled (budgets debug ${budgets.debug}GB / check ${budgets.check}GB / quick ${budgets.quick}GB / release ${budgets.release}GB)`
     ));
   } catch (error) {
-    // A busy or unwritable target must not fail a successful build.
+    // 目标目录被占用或不可写时，不能影响已经成功的构建。
     console.warn(t(
       "[构建后] 调度缓存清理失败（可忽略）",
       "[post-build] scheduleSweep failed (non-fatal)"

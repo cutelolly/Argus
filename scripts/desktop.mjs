@@ -5,6 +5,7 @@ import { createReadStream, mkdirSync, copyFileSync, watch } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { developmentProfile, launchIdentifier, prepare } from "./dev-data.mjs";
+import { artifactPath } from "./lib/build-layout.mjs";
 import { HOLD, holdGate, readHold } from "./lib/dev-hold.mjs";
 import { pruneRuns } from "./lib/dev-runs.mjs";
 import { t } from "./lib/console-language.mjs";
@@ -23,7 +24,8 @@ function run(program, args, options = {}) {
   });
 }
 if (mode === "dev") {
-  const executable = resolve("target/debug/argus.exe");
+  // 通过统一构建管线生成，产物放在统一的 artifact 目录。
+  const executable = artifactPath(root, "dev", "argus.exe");
   const runs = resolve("target/native-dev/runs");
   mkdirSync(runs, { recursive: true });
   let application = null,
@@ -69,7 +71,7 @@ if (mode === "dev") {
     }
     building = true;
     try {
-      const code = await run("cargo", ["build", "-p", "argus"]);
+      const code = await run(process.execPath, ["scripts/build.mjs", "--dev", "--skip-check"]);
       if (code !== 0 || closed) {
         if (code !== 0) {
           console.error(t("编译未通过，保留当前运行实例。", "Build failed; the running instance is kept."));

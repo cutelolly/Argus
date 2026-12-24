@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { artifactPath } from "./lib/build-layout.mjs";
 import { cleanupTestProfile, panics, testDirectories } from "./lib/owned-test.mjs";
 import { compareChartPixels, pixels } from "./lib/capture-pixels.mjs";
 import { outdatedSize, windowProbe } from "./lib/window-probe.mjs";
@@ -135,7 +136,7 @@ const probeFlag = process.argv.indexOf("--probe");
 const probe = windowProbe(probeFlag >= 0 ? process.argv[probeFlag + 1] : undefined).path;
 const executable = resolve(output, "argus.exe");
 const executableFlag = process.argv.indexOf("--executable");
-copyFileSync(resolve(executableFlag >= 0 ? process.argv[executableFlag + 1] : process.argv.includes("--dev") ? "target/debug/argus.exe" : "target/release/argus.exe"), executable);
+copyFileSync(resolve(executableFlag >= 0 ? process.argv[executableFlag + 1] : artifactPath(root, process.argv.includes("--dev") ? "dev" : "release", "argus.exe")), executable);
 const child = spawn(
   probe,
   [

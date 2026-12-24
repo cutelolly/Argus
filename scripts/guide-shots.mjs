@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { artifactPath, findTool } from "./lib/build-layout.mjs";
 import { guideFixture, guideStepsFor } from "./lib/guide-shots.mjs";
 import { previewFixture } from "./lib/readme-fixture.mjs";
 
@@ -29,7 +30,7 @@ function run(program, args) {
 }
 if (!noBuild) {
   run(process.execPath, ["scripts/build.mjs", "--quick"]);
-  run("cargo", ["build", "--locked", "--release", "-p", "argus-window-probe", "--features", "capture"]);
+  run(findTool("cargo"), ["build", "--locked", "--release", "-p", "argus-window-probe", "--features", "capture"]);
 }
 const batch = `guide-${Date.now()}`;
 const inputs = resolve("target/native-validation", batch);
@@ -44,7 +45,7 @@ for (const { code, suffix } of languages) {
     const label = `${batch}-${code.toLowerCase()}-${theme}`;
     run(process.execPath, [
       "scripts/ui-shots.mjs", label, steps,
-      "--executable", "target/quick/argus.exe",
+      "--executable", artifactPath(resolve(import.meta.dirname, ".."), "quick", "argus.exe"),
       "--fixture", fixture,
       "--theme", theme,
       "--language", code,
