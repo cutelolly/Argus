@@ -1,13 +1,12 @@
-//! How answers write times, quantities and paths: in a form a language model
-//! reads without converting, and without the user's own folder names.
+//! 回答如何书写时间、数值与路径：采用语言模型无需换算即可读懂的形式，且
+//! 不出现用户自己的文件夹名。
 
 use std::borrow::Cow;
 use std::path::Path;
 
 const MIB: f64 = 1024. * 1024.;
 
-/// One decimal place: what a reading is worth to a model, at a third of the
-/// digits.
+/// 保留一位小数：对模型而言这就是读数的有效精度，只有全精度的三分之一。
 pub fn round1(value: f64) -> f64 {
     if value.is_finite() {
         (value * 10.).round() / 10.
@@ -20,13 +19,13 @@ pub fn mib(bytes: u64) -> f64 {
     round1(bytes as f64 / MIB)
 }
 
-/// Bytes per second as kibibytes per second.
+/// 把每秒字节数换算为每秒 KiB。
 pub fn kibps(bytes_per_second: f64) -> f64 {
     round1(bytes_per_second / 1024.)
 }
 
-/// Unix milliseconds as an ISO 8601 local time with its UTC offset (seconds
-/// east of UTC), to the second: `2026-12-04T14:32:05+08:00`.
+/// 把 Unix 毫秒格式化为带 UTC 偏移（东向秒数）的 ISO 8601 本地时间，精确到秒：
+/// `2026-12-04T14:32:05+08:00`。
 pub fn iso(ms: i64, offset: i32) -> String {
     let seconds = ms.div_euclid(1000) + i64::from(offset);
     let (year, month, day) = civil(seconds.div_euclid(86_400));
@@ -43,8 +42,8 @@ pub fn iso(ms: i64, offset: i32) -> String {
     )
 }
 
-/// Local time's offset from UTC in seconds at a moment (Unix milliseconds),
-/// daylight saving time included; UTC where it cannot be told.
+/// 某一时刻（Unix 毫秒）本地时间相对 UTC 的偏移（秒），含夏令时；无法判断
+/// 时取 UTC。
 pub fn local_offset(ms: i64) -> i32 {
     time::OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000))
         .ok()
@@ -52,14 +51,14 @@ pub fn local_offset(ms: i64) -> i32 {
         .map_or(0, time::UtcOffset::whole_seconds)
 }
 
-/// Unix milliseconds now.
+/// 当前的 Unix 毫秒时间。
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The proleptic Gregorian date of a day counted from 1970-01-01.
+/// 距 1970-01-01 起算的第几天的公历（proleptic Gregorian）日期。
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -73,11 +72,9 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// Reads a time a model wrote: ISO 8601 / RFC 3339, the seconds or the time
-/// of day optional, `T` or a space between date and time. Without an offset
-/// it is local time: `offset_at` gives the offset in seconds east of UTC at
-/// a moment in UTC (close enough to tell daylight saving time apart).
-/// `now` is the current time.
+/// 读取模型写来的时间：ISO 8601 / RFC 3339，秒或一天中的时刻可省略，日期与
+/// 时间之间为 `T` 或空格。不带偏移时按本地时间处理：`offset_at` 给出某一
+/// UTC 时刻的东向偏移秒数（足以区分夏令时）。`now` 为当前时间。
 pub fn parse_time(text: &str, now: i64, offset_at: impl Fn(i64) -> i32) -> Option<i64> {
     use time::format_description::well_known::Rfc3339;
     let text = text.trim();
@@ -108,8 +105,7 @@ pub fn parse_time(text: &str, now: i64, offset_at: impl Fn(i64) -> i32) -> Optio
     match zone {
         Some(zone) => parse(&zone.to_ascii_uppercase()),
         None => {
-            // The offset of that local time: read as UTC first, then
-            // corrected by the offset in force then.
+            // 该本地时间的偏移：先按 UTC 读入，再按当时生效的偏移修正。
             let utc = parse("Z")?;
             let offset = offset_at(utc - i64::from(offset_at(utc)) * 1000);
             Some(utc - i64::from(offset) * 1000)
@@ -117,7 +113,7 @@ pub fn parse_time(text: &str, now: i64, offset_at: impl Fn(i64) -> i32) -> Optio
     }
 }
 
-/// Compare extended drive and UNC paths in the same spelling as known folders.
+/// 以与已知文件夹一致的写法比较扩展驱动器路径和 UNC 路径。
 fn dos_spelling(path: &str) -> Cow<'_, str> {
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         if let Some((prefix, share)) = rest.split_at_checked(4)
@@ -132,9 +128,8 @@ fn dos_spelling(path: &str) -> Cow<'_, str> {
     Cow::Borrowed(path)
 }
 
-/// A path with a known folder at its start written as its environment
-/// variable (`%USERPROFILE%\…`): the folder names the user's account.
-/// `folders` pairs each folder with its variable, longest folder first.
+/// 开头为已知文件夹的路径改写为其环境变量形式（`%USERPROFILE%\…`）：该文件夹
+/// 以用户账户为名。`folders` 把每个文件夹与其变量配对，较长的文件夹优先。
 pub fn path(path: &str, folders: &[(String, &'static str)]) -> String {
     let path = dos_spelling(path);
     for (folder, variable) in folders {
@@ -173,7 +168,7 @@ mod tests {
         assert_eq!(iso(ms, 0), "2026-12-04T06:32:05+00:00");
         assert_eq!(iso(ms, -(5 * 3600 + 1800)), "2026-12-04T01:02:05-05:30");
         assert_eq!(iso(0, 0), "1970-01-01T00:00:00+00:00");
-        // Leap day.
+        // 闰日。
         assert_eq!(iso(951_782_400_000, 0), "2000-02-29T00:00:00+00:00");
     }
 
@@ -226,7 +221,7 @@ mod tests {
             path(r"C:\Users\Contoso2\tool.exe", &folders),
             r"C:\Users\<user>\tool.exe"
         );
-        // Only whole folder names qualify for an environment variable.
+        // 只有完整的文件夹名才适用环境变量替换。
         assert_eq!(
             path(
                 r"D:\Data\Contoso2\x",

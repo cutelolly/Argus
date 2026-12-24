@@ -1,22 +1,18 @@
-//! Integrity protection for the persisted task store.
+//! 持久化任务存储的完整性保护。
 //!
-//! The task file records how long the user ran each program, so silently
-//! editing it would rewrite the user's own history. Two layers defend it:
+//! 任务文件记录了用户各程序的使用时长，因此静默篡改它就等于重写用户自己的
+//! 历史。采用两层防护：
 //!
-//! 1. A SHA-256 hash chain plus a fresh random nonce on every save. This
-//!    detects accidental corruption (truncated half-writes, disk rot) and
-//!    stops a stale whole-file copy from being replayed as if it were new.
-//! 2. An ed25519 signature over the hash. The verifying public key is
-//!    embedded in the file itself, while the signing private key never
-//!    touches disk in the clear: it is sealed with Windows DPAPI to the
-//!    current user account. A different user, or a copy of the folder on
-//!    another machine, cannot reproduce the signature, so tampering there
-//!    is detected. The same-user administrator can still unwrap the key;
-//!    that is the accepted boundary for a local usage record.
+//! 1. 一条 SHA-256 哈希链，外加每次保存时新生成的随机 nonce。这能检测意外损坏
+//!    （被截断的半写入、磁盘磨损），并阻止把一份旧的整文件副本当作新文件
+//!    重放。
+//! 2. 对哈希的 ed25519 签名。验签公钥内嵌在文件里，而签名私钥绝不明文落盘：
+//!    它用 Windows DPAPI 封存在当前用户账户上。换一个用户，或把文件夹复制到
+//!    另一台机器，都无法复刻该签名，因此那里的篡改能被检测到。同一用户的
+//!    管理员仍能解开这个密钥；对一份本地使用记录而言，这是可接受的边界。
 //!
-//! Old v1 stores have no integrity block. They are accepted on read and are
-//! upgraded to a signed v2 block on the next save, so existing user data is
-//! never rejected.
+//! 旧的 v1 存储没有完整性块。读取时予以接受，并在下次保存时升级为带签名的
+//! v2 块，因此已有用户数据绝不会被拒绝。
 
 use std::io;
 use std::path::Path;
@@ -26,44 +22,39 @@ use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// On-disk integrity block appended to the task store. All fields are
-/// `#[serde(default)]` so a v1 file (absent block) still deserializes.
+/// 追加到任务存储末尾的磁盘完整性块。所有字段都带 `#[serde(default)]`，
+/// 以便 v1 文件（没有该块）仍能反序列化。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct IntegrityBlock {
-    /// SHA-256 hex of the canonical store bytes this block signs.
+    /// 本块所签名的规范化存储字节的 SHA-256 十六进制摘要。
     pub hash: String,
-    /// Previous save's [`IntegrityBlock::hash`]; the chain head on the very
-    /// first signed save is all zeros.
+    /// 上一次保存的 [`IntegrityBlock::hash`]；第一次带签名保存时的链头为全零。
     pub prev_hash: String,
-    /// Random per-save nonce, defeating whole-file replay of an older copy.
+    /// 每次保存随机生成的 nonce，使旧副本无法整文件重放。
     pub nonce: String,
-    /// Unix-millis wall clock when the block was written.
+    /// 写入该块时的 Unix 毫秒墙钟时间。
     pub saved_at: i64,
-    /// ed25519 signature (hex) over the concatenation of
-    /// `hash || prev_hash || nonce`.
+    /// 对 `hash || prev_hash || nonce` 拼接结果的 ed25519 签名（十六进制）。
     pub signature: String,
-    /// Public key (hex) that produced [`IntegrityBlock::signature`]. Kept in
-    /// the file so verification needs no embedded constant; tampering with the
-    /// key alone cannot pass because the signature must still match the hash.
+    /// 产生 [`IntegrityBlock::signature`] 的公钥（十六进制）。放在文件里，使验签
+    /// 无需内嵌常量；仅篡改公钥无法通过，因为签名仍须与哈希匹配。
     pub public_key: String,
 }
 
-/// Result of verifying a loaded store.
+/// 校验已加载存储的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntegrityStatus {
-    /// No block present: this is a legacy v1 store. Upgrade on next save.
+    /// 没有完整性块：这是旧版 v1 存储。下次保存时升级。
     Legacy,
-    /// Block present and signature verifies against its embedded public key.
+    /// 有完整性块，且签名按其内嵌公钥验证通过。
     Valid,
-    /// Block present but the hash or signature does not match. The caller
-    /// should fall back to the backup copy or preserve the corrupt file.
+    /// 有完整性块，但哈希或签名不匹配。调用方应回退到备份副本，或保留损坏文件。
     Tampered,
 }
 
-/// Computes the canonical SHA-256 hex of the store bytes to sign. We hash the
-/// *already serialized* bytes rather than re-serializing, so whatever was
-/// actually written to disk is what gets verified.
+/// 计算待签名存储字节的规范化 SHA-256 十六进制摘要。我们直接哈希**已经序列化
+/// 好**的字节，而不是重新序列化，这样真正写到磁盘上的内容就是被验证的内容。
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -84,9 +75,8 @@ fn unhex(hex: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The bytes that the ed25519 signature covers. Binding prev_hash and nonce
-/// into the signed message means an attacker cannot swap the chain head or
-/// replay an older nonce without invalidating the signature.
+/// ed25519 签名所覆盖的字节。把 prev_hash 与 nonce 绑进被签名的消息，意味着
+/// 攻击者若想换掉链头或重放旧 nonce，必然使签名失效。
 fn signed_message(hash: &str, prev_hash: &str, nonce: &str) -> Vec<u8> {
     let mut msg = Vec::with_capacity(hash.len() + prev_hash.len() + nonce.len());
     msg.extend_from_slice(hash.as_bytes());
@@ -95,10 +85,9 @@ fn signed_message(hash: &str, prev_hash: &str, nonce: &str) -> Vec<u8> {
     msg
 }
 
-/// Loads the signing key, creating and sealing it on first use. The sealed
-/// blob lives next to the task file as `<name>.key`. DPAPI ties it to the
-/// current Windows user. On non-Windows targets (tests) we fall back to an
-/// in-memory key so the logic stays testable.
+/// 加载签名密钥，首次使用时创建并用 DPAPI 封存。封存后的 blob 以 `<name>.key`
+/// 存放于任务文件同目录。DPAPI 把它绑定到当前 Windows 用户。在非 Windows
+/// 目标上（测试），回退到内存密钥，使逻辑仍可测试。
 pub fn signing_key(key_path: &Path) -> io::Result<SigningKey> {
     load_or_create_key(key_path)
 }
@@ -120,8 +109,8 @@ fn load_or_create_key(key_path: &Path) -> io::Result<SigningKey> {
         let sealed = std::fs::read(key_path)?;
         let input = blob(&sealed);
         let mut output = CRYPT_INTEGER_BLOB::default();
-        // SAFETY: input points to our owned buffer; output bytes are copied
-        // into an owned Vec before the function returns.
+        // SAFETY：input 指向我们自有的缓冲区；输出字节在函数返回前被复制进
+        // 一个自有的 Vec。
         unsafe {
             CryptUnprotectData(
                 &input,
@@ -144,7 +133,7 @@ fn load_or_create_key(key_path: &Path) -> io::Result<SigningKey> {
         return Ok(SigningKey::from_bytes(&secret));
     }
 
-    // First run: generate, seal to the current user, persist the blob.
+    // 首次运行：生成密钥、按当前用户封存、把 blob 落盘。
     let key = SigningKey::generate(&mut OsRng);
     let secret = key.to_bytes();
     let input = blob(&secret);
@@ -172,12 +161,12 @@ fn load_or_create_key(key_path: &Path) -> io::Result<SigningKey> {
 
 #[cfg(not(windows))]
 fn load_or_create_key(_key_path: &Path) -> io::Result<SigningKey> {
-    // Tests / non-Windows: a deterministic in-memory key keeps the signature
-    // logic exercisable without DPAPI. This path never touches real storage.
+    // 测试 / 非 Windows：用一把确定性的内存密钥，使签名逻辑在没有 DPAPI 时
+    // 仍可测试。这条路径绝不接触真实存储。
     Ok(SigningKey::from_bytes(&[7u8; 32]))
 }
 
-/// Builds and signs a fresh integrity block for `store_bytes`.
+/// 为 `store_bytes` 构建并签名一个新的完整性块。
 pub fn seal(
     store_bytes: &[u8],
     prev_hash: &str,
@@ -198,16 +187,16 @@ pub fn seal(
     }
 }
 
-/// Verifies a loaded block against the store bytes it claims to sign.
+/// 用块所声称要签名的存储字节校验一个已加载的块。
 pub fn verify(block: &IntegrityBlock, store_bytes: &[u8]) -> IntegrityStatus {
     if block.hash.is_empty() {
         return IntegrityStatus::Legacy;
     }
-    // The store bytes must hash to the block's recorded hash.
+    // 存储字节的哈希必须等于块中记录的哈希。
     if hash_bytes(store_bytes) != block.hash {
         return IntegrityStatus::Tampered;
     }
-    // The signature must verify under the block's own public key.
+    // 签名必须用块自带的公钥验签通过。
     let Some(pub_bytes) = unhex(&block.public_key) else {
         return IntegrityStatus::Tampered;
     };
@@ -265,7 +254,7 @@ mod tests {
         let bytes = b"{\"version\":2}";
         let signer = signing_key(&temp_key("forge-sign")).unwrap();
         let block = seal(bytes, "", 1_700_000_000_000, &signer);
-        // A different key cannot produce a valid signature for this block.
+        // 不同的密钥无法为这个块产生有效签名。
         let attacker = SigningKey::from_bytes(&[9u8; 32]);
         let msg = signed_message(&block.hash, &block.prev_hash, &block.nonce);
         let bad = hex(&attacker.sign(&msg).to_bytes());

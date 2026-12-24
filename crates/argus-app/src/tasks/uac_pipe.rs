@@ -1,12 +1,11 @@
-//! Multi-identity task launching (`Current user`, `Administrator`, `Other user`,
-//! `SYSTEM`, `TrustedInstaller`), `Enable all privileges`, and the one-shot UAC
-//! helper used when Argus itself runs with standard user rights.
+//! 多身份任务启动（`当前用户`、`管理员`、`其他用户`、`SYSTEM`、
+//! `TrustedInstaller`）、`启用全部特权`，以及当 Argus 本身以标准用户权限运行
+//! 时使用的一次性 UAC 助手。
 //!
-//! Security boundary: the background `ArgusPrivileged` service is intentionally
-//! never used to launch arbitrary programs (`docs/architecture/privileged-service.md`).
-//! Elevated identities run directly when Argus is already elevated, or through
-//! a one-shot `ShellExecuteExW("runas")` helper that receives its request over
-//! a single-instance local pipe bound to the spawned helper PID.
+//! 安全边界：后台的 `ArgusPrivileged` 服务刻意从不用于启动任意程序
+//! （`docs/architecture/privileged-service.md`）。已提权身份在 Argus 本身已提权
+//! 时直接运行，或通过一次性的 `ShellExecuteExW("runas")` 助手运行，该助手经
+//! 绑定到其自身 PID 的单实例本地管道接收请求。
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{
@@ -72,8 +71,8 @@ struct HelperReply {
     kind: Option<ErrorKind>,
 }
 
-/// Runs an elevated task inside an already-elevated process (either Argus itself
-/// or the one-shot `--argus-run-task-elevated` UAC helper).
+/// 在一个已提权进程内运行提权任务（Argus 自身，或一次性的
+/// `--argus-run-task-elevated` UAC 助手）。
 fn execute_elevated_in_process(
     owner: usize,
     session_id: u32,
@@ -104,10 +103,10 @@ fn execute_elevated_in_process(
     }
 }
 
-/// A pipe name no other process can predict. The name is not what admits the
-/// helper: `FILE_FLAG_FIRST_PIPE_INSTANCE`, the pipe's DACL and
-/// `GetNamedPipeClientProcessId == child_pid` are; 128 random bits from the
-/// system RNG keep anyone from squatting the name first.
+/// 其他进程无法预测的管道名。真正放行助手的不是名字本身：
+/// `FILE_FLAG_FIRST_PIPE_INSTANCE`、管道的 DACL，以及
+/// `GetNamedPipeClientProcessId == child_pid` 才是；来自系统 RNG 的 128 个
+/// 随机位防止任何人抢先抢占该名字。
 fn generate_pipe_name() -> Result<String, TaskError> {
     let mut random = [0u8; 16];
     unsafe { BCryptGenRandom(None, &mut random, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
@@ -140,9 +139,9 @@ fn create_one_shot_pipe(pipe_name: &str) -> Result<Handle, TaskError> {
     let proc_tok = Handle(proc_tok);
     let own_sid =
         token_user_sid_string(proc_tok.0).ok_or_else(|| TaskError::code("caller SID", 87))?;
-    // Protected DACL: SYSTEM + Administrators (UAC-elevated helper, including
-    // over-the-shoulder admin approval) + caller SID (read/write only, no
-    // `FILE_CREATE_PIPE_INSTANCE`).
+    // 受保护的 DACL：SYSTEM + Administrators（UAC 提权助手，包括 over-the-shoulder
+    // 管理员批准）+ 调用方 SID（只给读/写，不给
+    // `FILE_CREATE_PIPE_INSTANCE`）。
     let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{own_sid})"));
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {
@@ -235,8 +234,7 @@ fn exchange_over_pipe(
         return Err(TaskError::code("verify UAC helper PID", 5));
     }
 
-    // One allocation up front: growing the buffer would free copies of the
-    // credentials that zeroization can no longer reach.
+    // 一次性预分配：缓冲区扩容会产生凭据的副本，清零将再也触达不到它们。
     let mut payload = Vec::with_capacity(MAX_PAYLOAD_BYTES);
     if serde_json::to_writer(&mut payload, request).is_err() {
         payload.zeroize();
@@ -250,8 +248,8 @@ fn exchange_over_pipe(
     let write_res = write_message_overlapped(pipe, &payload, 10_000);
     payload.zeroize();
     write_res?;
-    // No FlushFileBuffers here: it waits without a deadline for the helper to
-    // read, and the reply below already confirms that it did.
+    // 此处不调用 FlushFileBuffers：它会无期限地等待助手读取，而下面的回复已经
+    // 确认助手读过。
 
     let reply_bytes = read_message_overlapped(pipe, helper_process, 30_000)?;
     let _ = unsafe { DisconnectNamedPipe(pipe) };
@@ -268,9 +266,8 @@ fn exchange_over_pipe(
     }
 }
 
-/// Cancels the operation `overlapped` describes and waits until the system no
-/// longer uses it: an operation left pending would later write its result into
-/// `overlapped`, and its data into the buffer, after both were dropped.
+/// 取消 `overlapped` 描述的操作，并等待系统不再使用它：若操作悬而未决，之后
+/// 会把结果写回 `overlapped`、把数据写回缓冲区，而两者此时已被销毁。
 fn drain_pending(pipe: HANDLE, overlapped: &OVERLAPPED) {
     unsafe {
         let _ = CancelIoEx(pipe, Some(overlapped));
@@ -392,7 +389,7 @@ fn launch_via_uac_helper(
     result
 }
 
-/// Client side executed inside `argus.exe --argus-run-task-elevated <pipe>`.
+/// 在 `argus.exe --argus-run-task-elevated <pipe>` 中执行的客户端侧代码。
 pub(super) fn run_elevated_helper_mode(args: &[String]) -> Option<i32> {
     if args.get(1).map(String::as_str) != Some(ELEVATED_HELPER_ARG) {
         return None;

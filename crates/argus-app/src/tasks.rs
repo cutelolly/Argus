@@ -1,4 +1,4 @@
-//! User-requested launches. Shell activation runs on its own STA, off the UI thread.
+//! 用户发起的启动。Shell 激活在其独立的 STA 上运行，不占 UI 线程。
 
 #[cfg(windows)]
 mod command_line;
@@ -85,11 +85,11 @@ fn valid(command: &str) -> bool {
 enum Existing {
     File,
     Other,
-    /// Refused to this account, there or not: another identity may open it.
+    /// 对本账户拒绝访问，无论该路径是否存在：其他身份也许能打开它。
     Denied,
 }
 
-/// Keep the argument tail verbatim. Re-quoting parsed arguments changes what many apps receive.
+/// 逐字保留参数尾部。对解析后的参数重新加引号会改变许多应用实际收到的内容。
 #[cfg(any(windows, test))]
 fn split_command(
     command: &str,
@@ -99,8 +99,8 @@ fn split_command(
     if !valid(command) {
         return Err(TaskError::code("validate", 87));
     }
-    // Win32 path normalization drops trailing spaces and dots, so "code ."
-    // would otherwise match a folder named "code" and lose its argument.
+    // Win32 路径规范化会去掉末尾的空格和点，否则 "code ." 会匹配到名为
+    // "code" 的文件夹并丢失参数。
     let existing = |path: &str| {
         let last = path.rsplit(['\\', '/']).next().unwrap_or(path);
         let normalized = matches!(last, "." | "..") || !last.ends_with([' ', '.']);
@@ -120,7 +120,7 @@ fn split_command(
     if matches!(existing(command), Some(Existing::File | Existing::Other)) {
         return Ok((command, ""));
     }
-    // A complete path containing spaces takes precedence over shorter prefixes.
+    // 含空格的完整路径优先于更短的前缀。
     for (end, _) in command
         .char_indices()
         .rev()
@@ -133,8 +133,8 @@ fn split_command(
     }
     let end = command.find(char::is_whitespace).unwrap_or(command.len());
     let file = &command[..end];
-    // An unresolved path with spaces must not become a shorter executable.
-    // ShellExecute would otherwise turn C:\Program into C:\Program.exe.
+    // 含空格且未解析的路径不得变成更短的可执行文件名。否则 ShellExecute 会
+    // 把 C:\Program 变成 C:\Program.exe。
     if end < command.len() && file.contains(['\\', '/']) && !file.contains("://") {
         return Err(TaskError::code("unresolved program path", 2));
     }
@@ -204,9 +204,9 @@ mod native {
 
     const HELPER_ARG_PREFIX: &str = "--argus-run-task";
     pub(super) const HELPER_ARG: &str = HELPER_ARG_PREFIX;
-    /// Helper exit codes about the helper itself, never a Win32 error from the
-    /// launch it was asked for. Bit 29 marks application-defined codes; the values
-    /// stay clear of the service's own (`argus_service::util`).
+    /// 描述助手自身状态的退出码，绝不是它被请求的那次启动的 Win32 错误。
+    /// 第 29 位标记应用自定义码；取值与服务自己的码（`argus_service::util`）
+    /// 错开。
     pub(super) const HELPER_ELEVATED: u32 = 0x2000_0101;
     pub(super) const HELPER_ENVIRONMENT: u32 = 0x2000_0102;
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -299,8 +299,8 @@ mod native {
         Ok(())
     }
 
-    /// The elevated token may grant new process/thread objects only to Administrators.
-    /// Keep the account's own access after making that group deny-only.
+    /// 提权令牌可能把新建进程/线程对象的访问权只授予 Administrators。
+    /// 把该组设为只拒绝之后，仍保留该账户自身的访问权。
     fn user_default_dacl(token: HANDLE) -> Result<(), TaskError> {
         let user_data = token_buffer(token, TokenUser)?;
         let dacl_data = token_buffer(token, TokenDefaultDacl)?;
@@ -334,25 +334,23 @@ mod native {
         result.map_err(|e| TaskError::win("standard token default DACL", e))
     }
 
-    /// Whose desktop shell may start the helper.
+    /// 允许哪个桌面外壳启动助手。
     #[derive(Clone, Copy, PartialEq)]
     pub(super) enum Shell {
-        /// Only a shell running as this process's own account: a task keeps the
-        /// account of the Argus that started it.
+        /// 只允许以本进程自身账户运行的外壳：任务保持启动它的那个 Argus 的
+        /// 账户。
         OwnAccount,
-        /// The account that owns the desktop. UAC may have approved the installer
-        /// with another administrator's credentials; the installed app belongs
-        /// to the person at the desktop.
+        /// 桌面所属的账户。UAC 可能用另一个管理员的凭据批准了安装程序；
+        /// 已安装的应用属于坐在桌前的人。
         DesktopAccount,
     }
 
     pub(super) enum ShellLaunch {
-        /// The helper ran under the shell and reported the launch result.
+        /// 助手已在外壳下运行并报告了启动结果。
         Done(Result<(), TaskError>),
-        /// The shell is elevated, and so is everything it starts.
+        /// 外壳已提权，它启动的一切也都提权。
         Elevated,
-        /// No helper ran under the shell, or it reported stopping before the
-        /// launch; the stage and code say why.
+        /// 没有助手在外壳下运行，或它报告在启动前就停止了；阶段与代码说明原因。
         Unavailable(&'static str, u32),
     }
 
@@ -392,8 +390,7 @@ mod native {
         .is_ok()
     }
 
-    /// The process behind the desktop's shell window, opened to create a child
-    /// under it.
+    /// 桌面外壳窗口背后的进程，打开它是为了在其下创建子进程。
     pub(super) fn shell_process(scope: Shell) -> Result<Handle, (&'static str, u32)> {
         let shell_pid = || {
             let window = unsafe { GetShellWindow() };
@@ -422,7 +419,7 @@ mod native {
             )
         };
         let process = match open() {
-            // Another account's processes grant an administrator nothing by DACL.
+            // 其他账户的进程按 DACL 对管理员也不授予任何访问权。
             Err(e)
                 if e.code() == E_ACCESSDENIED
                     && argus_core::privilege::enable_debug_privilege() =>
@@ -433,7 +430,7 @@ mod native {
         }
         .map(Handle)
         .map_err(|e| ("shell process", TaskError::win("shell process", e).code))?;
-        // The shell may have exited, and its process ID been reused, in between.
+        // 在此期间外壳可能已退出，其进程 ID 也可能被复用。
         if shell_pid() != pid {
             return Err(("shell process", 1168));
         }
@@ -443,9 +440,9 @@ mod native {
         Ok(process)
     }
 
-    /// Starts the helper as a child of `parent`: it runs with that process's
-    /// token, in its logon session. It still inherits this process's environment,
-    /// which the helper replaces itself (`adopt_account_environment`).
+    /// 把助手作为 `parent` 的子进程启动：它以该进程的令牌、在其登录会话中
+    /// 运行。它仍会继承本进程的环境，随后由助手自行替换
+    /// （`adopt_account_environment`）。
     pub(super) fn spawn_under(
         parent: HANDLE,
         exe: &[u16],
@@ -490,9 +487,8 @@ mod native {
         Ok(code)
     }
 
-    /// Runs the helper as a child of the desktop shell, with the shell's own
-    /// token: the account's real standard token in the interactive logon session,
-    /// with its drive mappings and device namespace.
+    /// 把助手作为桌面外壳的子进程运行，使用外壳自己的令牌：该账户在交互式
+    /// 登录会话中真正的标准令牌，连同其驱动器映射与设备命名空间。
     fn shell_helper(owner: usize, command: &str, scope: Shell) -> ShellLaunch {
         let parent = match shell_process(scope) {
             Ok(parent) => parent,
@@ -504,15 +500,14 @@ mod native {
         };
         match spawn_under(parent.0, &exe, &mut line) {
             Ok(process) => shell_outcome(helper_result(process)),
-            // No helper process exists, so nothing was started.
+            // 没有助手进程存在，因此什么都没有启动。
             Err(error) => ShellLaunch::Unavailable(error.stage, error.code),
         }
     }
 
-    /// Only the helper's own reports that it stopped before the launch allow
-    /// another attempt. Any other end, a crash (an NTSTATUS exit code) or an
-    /// unknown exit code included, may come after the command already started:
-    /// it is the result, and the command is never started a second time.
+    /// 只有助手自身报告"在启动前停止"才允许再次尝试。任何其他终止情形——
+    /// 包括崩溃（NTSTATUS 退出码）或未知退出码——都可能是在命令已经启动之后
+    /// 发生的：那就是结果，命令绝不启动第二次。
     pub(super) fn shell_outcome(result: Result<u32, TaskError>) -> ShellLaunch {
         match result {
             Ok(0) => ShellLaunch::Done(Ok(())),
@@ -523,10 +518,9 @@ mod native {
         }
     }
 
-    /// Filter this process's token; obtaining the linked token yields identification-level access.
-    /// The result stays in the elevated logon session, whose device namespace and
-    /// drive mappings differ from the desktop's, so this is the fallback for when
-    /// no desktop shell can start the helper.
+    /// 过滤本进程的令牌；获取链接令牌只会得到标识级访问。结果仍留在提权登录
+    /// 会话中，其设备命名空间与驱动器映射与桌面不同，因此这是无法用桌面外壳
+    /// 启动助手时的回退方案。
     fn filtered_helper(owner: usize, command: &str) -> Result<(), TaskError> {
         let mut token = HANDLE::default();
         unsafe {
@@ -620,9 +614,8 @@ mod native {
         }
     }
 
-    /// Starts `command` with the account's standard rights from this elevated
-    /// process: under the desktop shell when it runs as this account with standard
-    /// rights, otherwise with a token filtered from this process's own.
+    /// 在这个已提权进程中，以账户的标准权限启动 `command`：当桌面外壳以本账户
+    /// 的标准权限运行时，让外壳启动；否则用从本进程令牌过滤出来的令牌启动。
     pub(super) fn standard(owner: usize, command: &str) -> Result<(), TaskError> {
         match shell_helper(owner, command, Shell::OwnAccount) {
             ShellLaunch::Done(result) => return result,
@@ -662,11 +655,10 @@ mod native {
             .unwrap_or_else(|_| Err(TaskError::code("launch worker", 31)))
     }
 
-    /// Starts the installed app for the installer's finish page and the relaunch
-    /// after an update, the way the desktop shell would start it. An elevated
-    /// installer hands the launch to the shell, so the first run gets the same
-    /// token, logon session and account as every later one, even when UAC took
-    /// another administrator's credentials.
+    /// 为安装程序的完成页以及更新后的重新启动，按桌面外壳会采用的方式启动
+    /// 已安装的应用。已提权的安装程序把启动交给外壳，因此首次运行与之后每次
+    /// 运行拿到相同的令牌、登录会话与账户，即使 UAC 用的是另一个管理员的
+    /// 凭据。
     pub fn launch_installed(command: String) -> Result<(), TaskError> {
         if !valid(&command) {
             return Err(TaskError::code("validate", 87));
@@ -677,9 +669,9 @@ mod native {
             }
             match shell_helper(0, &command, Shell::DesktopAccount) {
                 ShellLaunch::Done(Ok(())) => Ok(()),
-                // Unlike a new task, Argus may be started twice: a second start
-                // only hands over to the first (single instance). So a helper
-                // that failed, or crashed with the launch unknown, is retried.
+                // 与新建任务不同，Argus 可能被启动两次：第二次启动只会移交到
+                // 第一个实例（单实例）。因此失败、或带着"启动未知"崩溃的助手
+                // 会被重试。
                 ShellLaunch::Done(Err(error)) => {
                     log::info!(
                         "installed launch: shell helper failed at {}; code=0x{:08X}; using a filtered token",
@@ -688,9 +680,9 @@ mod native {
                     );
                     filtered_helper(0, &command)
                 }
-                // An elevated shell (UAC off, the built-in Administrator) starts
-                // everything elevated. There are no standard rights to return to,
-                // and a filtered token would only differ from every later start.
+                // 已提权的外壳（关闭 UAC、内置 Administrator）会把一切都以提权
+                // 方式启动。此时没有标准权限可回退，而且过滤出的令牌只会与之后
+                // 每次启动不同。
                 ShellLaunch::Elevated => activate(0, &command, false),
                 ShellLaunch::Unavailable(..) => filtered_helper(0, &command),
             }
@@ -720,12 +712,11 @@ mod native {
         result
     }
 
-    /// The characters of a double-NUL-terminated environment block, up to its
-    /// final entry's terminator.
+    /// 双 NUL 结尾环境块的字符，范围到最后一个条目的终止符为止。
     ///
     /// # Safety
-    /// `block` must point to a block that `CreateEnvironmentBlock` or
-    /// `GetEnvironmentStringsW` returned and that outlives the slice.
+    /// `block` 必须指向 `CreateEnvironmentBlock` 或 `GetEnvironmentStringsW`
+    /// 返回的块，且该块的生命周期长于返回的切片。
     pub(super) unsafe fn environment_block<'a>(block: *const u16) -> &'a [u16] {
         const LIMIT: usize = 4 * 1024 * 1024;
         let mut len = 0;
@@ -735,9 +726,8 @@ mod native {
         unsafe { std::slice::from_raw_parts(block, len) }
     }
 
-    /// `NAME=value` entries of an environment block. A name may itself start with
-    /// `=` (the per-drive current directories), so the separator is searched from
-    /// the second character.
+    /// 环境块的 `NAME=value` 条目。名字本身可能以 `=` 开头（各驱动器的当前
+    /// 目录），因此分隔符从第二个字符起查找。
     pub(super) fn environment_entries(block: &[u16]) -> Vec<(&[u16], &[u16])> {
         block
             .split(|&c| c == 0)
@@ -748,10 +738,9 @@ mod native {
             .collect()
     }
 
-    /// A child created under another process takes that process's token but its
-    /// creator's environment, and the creator may be an administrator signed in as
-    /// another account. Replace it with the environment Windows builds for the
-    /// account this process runs as, before anything reads `USERPROFILE`.
+    /// 在其他进程下创建的子进程使用该进程的令牌，但用创建者的环境；而创建者
+    /// 可能是以另一个账户登录的管理员。在任何代码读取 `USERPROFILE` 之前，
+    /// 把它替换为 Windows 为本进程所运行账户构建的环境。
     pub(super) fn adopt_account_environment() -> Result<(), TaskError> {
         let mut token = HANDLE::default();
         unsafe {
@@ -801,7 +790,7 @@ mod native {
         Ok(())
     }
 
-    /// A task-launch helper exits before native window, single-instance or settings setup.
+    /// 任务启动助手在原生窗口、单实例或设置初始化之前就退出。
     pub fn run_mode() -> Option<i32> {
         let args: Vec<_> = std::env::args().collect();
         if let Some(code) = uac_pipe::run_elevated_helper_mode(&args) {
@@ -813,8 +802,8 @@ mod native {
         if args.len() != 4 {
             return Some(5);
         }
-        // Under an elevated shell this helper is elevated too; its starter decides
-        // what a standard launch means then.
+        // 在已提权的外壳下，这个助手也已提权；由其启动者决定此时"标准启动"
+        // 意味着什么。
         if argus_core::privilege::is_elevated() {
             return Some(HELPER_ELEVATED as i32);
         }
@@ -903,8 +892,8 @@ mod tests {
             shell_outcome(Ok(HELPER_ENVIRONMENT)),
             ShellLaunch::Unavailable(_, HELPER_ENVIRONMENT)
         ));
-        // Launch errors, a crash during or after ShellExecuteExW, a failed
-        // start and unknown codes alike: the command may have started.
+        // 启动错误、ShellExecuteExW 期间或之后的崩溃、启动失败和未知退出码
+        // 一律如此：命令可能已经启动。
         for code in [2, 1155, 0xC000_0005, 0xC000_0142, 0xC000_0409, 259] {
             assert!(matches!(
                 shell_outcome(Ok(code)),
@@ -932,7 +921,7 @@ mod tests {
     }
     #[test]
     fn trailing_dots_and_spaces_stay_arguments() {
-        // The probe sees what Win32 would open after stripping the tail.
+        // 探针按 Win32 去掉尾部之后会打开的样子返回。
         let probe = |p: &str| match p.trim_end_matches([' ', '.']) {
             "code" => Some(Existing::Other),
             r"C:\Tools\app.exe" => Some(Existing::File),
@@ -998,7 +987,7 @@ mod tests {
         assert!(environment_entries(&unset).is_empty());
     }
 
-    /// The harness name of a test in this module, without the crate prefix.
+    /// 本模块中某个测试在测试框架里的名字，不含 crate 前缀。
     #[cfg(windows)]
     fn fixture(name: &str) -> String {
         format!("{}::{name}", module_path!().split_once("::").unwrap().1)
@@ -1049,7 +1038,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success());
-        // The harness also succeeds when the name matches no test.
+        // 即使名字没有匹配任何测试，测试框架也会成功。
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
@@ -1086,8 +1075,7 @@ mod tests {
         }
     }
 
-    /// Starts the waiting fixture under `parent` and returns the parent
-    /// Windows recorded for it.
+    /// 在 `parent` 之下启动等待中的测试夹具，并返回 Windows 为它记录的父进程。
     #[cfg(windows)]
     fn parent_of_a_child_under(parent: HANDLE) -> Option<u32> {
         use windows::Win32::System::Threading::TerminateProcess;

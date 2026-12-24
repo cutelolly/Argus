@@ -120,7 +120,7 @@ fn row(pid: u32, ppid: u32, name: &str, cpu: f32, memory_mib: u64) -> ProcessRow
         pid,
         ppid,
         name: name.into(),
-        // A child starts after its parent.
+        // 子进程在父进程之后启动。
         create_time: ProcessBirthMs(NOW - 60_000 + i64::from(pid)),
         cpu,
         private_ws: memory_mib << 20,
@@ -128,8 +128,7 @@ fn row(pid: u32, ppid: u32, name: &str, cpu: f32, memory_mib: u64) -> ProcessRow
     }
 }
 
-/// A machine whose every private detail is filled in, to show that none of
-/// it is answered.
+/// 一台所有私有细节都已填满的机器，用以证明它们都不会被回答出来。
 fn machine() -> Fake {
     let mut snapshot = Snapshot {
         timestamp: NOW - 500,
@@ -395,7 +394,7 @@ fn processes_are_sorted_limited_and_grouped_by_name() {
     assert_eq!(top["shown"], 2);
     assert_eq!(top["processes"][0]["pid"], 100);
     assert_eq!(top["processes"][1]["pid"], 200);
-    // Not measured: null, and said why.
+    // 未测量：null，并说明原因。
     assert!(top["processes"][0]["networkKiBps"].is_null());
     assert!(top["note"].is_string());
 
@@ -485,11 +484,11 @@ fn a_process_lists_its_non_empty_taskbar_window_titles_in_order() {
     let editor = ask(&fake, Query::Process { pid: 200 }).unwrap();
     assert_eq!(editor["windows"], json!(["Editor Notes"]));
 
-    // Only an empty caption: empty array.
+    // 只有空标题：空数组。
     let helper = ask(&fake, Query::Process { pid: 101 }).unwrap();
     assert_eq!(helper["windows"], json!([]));
 
-    // No taskbar windows at all: empty array.
+    // 完全没有任务栏窗口：空数组。
     let system = ask(&fake, Query::Process { pid: 4 }).unwrap();
     assert_eq!(system["windows"], json!([]));
 }
@@ -535,11 +534,11 @@ fn the_client_is_the_bridges_parent_past_shells() {
     ];
     assert_eq!(client_of(&snapshot, 320).as_deref(), Some("Claude"));
     assert_eq!(client_of(&snapshot, 330).as_deref(), Some("Claude"));
-    // No description: the name.
+    // 没有描述：取名称。
     assert_eq!(client_of(&snapshot, 350).as_deref(), Some("editor.exe"));
-    // Not sampled yet.
+    // 尚未采样。
     assert_eq!(client_of(&snapshot, 999), None);
-    // A parent ID reused by a later process is not the parent.
+    // 被后来进程复用的父 ID 并非真正的父进程。
     snapshot.processes.push(row(361, 370, "argus.exe", 0., 0));
     snapshot.processes.push(row(370, 4, "late.exe", 0., 0));
     assert_eq!(client_of(&snapshot, 361), None);
@@ -591,7 +590,7 @@ fn what_is_not_there_yet_is_refused_as_unavailable() {
         .0,
         Refusal::Unavailable
     );
-    // No history folder.
+    // 没有历史目录。
     for query in [
         Query::HistoryMetrics {
             from: NOW - 1000,
@@ -606,7 +605,7 @@ fn what_is_not_there_yet_is_refused_as_unavailable() {
     ] {
         assert_eq!(ask(&fake, query).unwrap_err().0, Refusal::Unavailable);
     }
-    // The overview still answers, without a recorded range.
+    // 概览仍会回答，只是没有已记录的范围。
     let overview = ask(&fake, Query::Overview).unwrap();
     assert_eq!(overview["history"]["recording"], false);
     assert!(overview["history"]["from"].is_null());

@@ -1,5 +1,5 @@
-//! Shared Win32 handle/token/process-attribute primitives and privileged token
-//! helpers (`SYSTEM`, `TrustedInstaller`, `Enable all privileges`).
+//! 共享的 Win32 句柄/令牌/进程属性原语，以及特权令牌辅助函数
+//! （`SYSTEM`、`TrustedInstaller`、`启用全部特权`）。
 
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -60,7 +60,7 @@ pub fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Windows quoting for the private helper's arguments, not a shell command.
+/// 为私有助手参数加 Windows 引号，不是 shell 命令。
 pub fn quote(value: &str) -> String {
     let mut result = String::from("\"");
     let mut slashes = 0;
@@ -104,8 +104,8 @@ impl Drop for Environment {
     }
 }
 
-/// An attribute list that makes `parent` the new process's parent: the child
-/// takes that process's token, logon session and job instead of the creator's.
+/// 使 `parent` 成为新进程父进程的属性列表：子进程使用该进程的令牌、登录会话
+/// 和作业，而非创建者的。
 #[cfg(windows)]
 pub(crate) struct ParentAttribute {
     list: Vec<usize>,
@@ -219,7 +219,7 @@ pub(super) fn current_session_id() -> Result<u32, TaskError> {
     Ok(session)
 }
 
-/// Enables every privilege currently present in `token`.
+/// 启用 `token` 中当前存在的全部特权。
 #[cfg(windows)]
 pub(super) fn enable_all_token_privileges(token: HANDLE) -> Result<usize, TaskError> {
     let raw = token_buffer(token, TokenPrivileges)?;
@@ -360,9 +360,9 @@ fn token_has_sid(token: HANDLE, expected_sid: &str) -> bool {
     })
 }
 
-/// Opens a running `NT AUTHORITY\SYSTEM` process token, preferring `winlogon.exe`
-/// in `preferred_session` and falling back to `winlogon.exe`, `services.exe`, or
-/// `lsass.exe` in any session.
+/// 打开一个正在运行的 `NT AUTHORITY\SYSTEM` 进程令牌，优先取 `preferred_session`
+/// 中的 `winlogon.exe`，失败则回退到任意会话中的 `winlogon.exe`、`services.exe`
+/// 或 `lsass.exe`。
 #[cfg(windows)]
 fn open_system_process_token(preferred_session: u32) -> Result<Handle, TaskError> {
     enable_caller_host_privileges();
@@ -418,10 +418,10 @@ fn open_system_process_token(preferred_session: u32) -> Result<Handle, TaskError
     }))
 }
 
-/// Impersonates `SYSTEM` on the current worker thread so privileged operations
-/// (`SetTokenInformation(TokenSessionId)`, opening `TrustedInstaller.exe`,
-/// querying `TokenLinkedToken`, `CreateProcessAsUserW`) hold `SeTcbPrivilege`
-/// and `SeAssignPrimaryTokenPrivilege`.
+/// 在当前工作线程上模拟 `SYSTEM`，使特权操作（`SetTokenInformation`
+/// (TokenSessionId)、打开 `TrustedInstaller.exe`、查询 `TokenLinkedToken`、
+/// `CreateProcessAsUserW`）持有 `SeTcbPrivilege` 与
+/// `SeAssignPrimaryTokenPrivilege`。
 #[cfg(windows)]
 pub(super) fn impersonate_system(
     session_id: u32,
@@ -596,8 +596,8 @@ pub(super) fn spawn_with_primary_token(
             }
             Err(err) => {
                 let mapped = TaskError::win("CreateProcessAsUserW", err);
-                // Fall back to Secondary Logon only when primary token assignment
-                // privileges were not held; preserve target NotFound / Invalid errors.
+                // 仅当未持有主令牌分配特权时才回退到 Secondary Logon；保留目标
+                // 未找到/无效的错误。
                 if mapped.code != 1314 {
                     return Err(mapped);
                 }
@@ -605,15 +605,14 @@ pub(super) fn spawn_with_primary_token(
         }
     }
 
-    // `CreateProcessWithTokenW` talks to Secondary Logon (`seclogon`) as the
-    // caller's process identity, so revert thread impersonation first.
+    // `CreateProcessWithTokenW` 以调用方进程身份与 Secondary Logon（`seclogon`）
+    // 通信，因此先撤销线程模拟。
     if let Some(scope) = impersonation {
         scope.revert_now();
     }
-    // No desktop named: Secondary Logon then grants the token's account access
-    // to the window station and desktop inherited from this process (another
-    // account's program fails to start without it, 0xC0000142). It grants
-    // none for a named one, even `WinSta0\Default`.
+    // 不指定桌面名：此时 Secondary Logon 会授予令牌账户对从本进程继承的窗口站
+    // 和桌面的访问权（缺此权限，其他账户的程序启动失败 0xC0000142）。若指定了
+    // 桌面名（即使是 `WinSta0\Default`），它反而不授予。
     let startup = STARTUPINFOW {
         lpDesktop: PWSTR::null(),
         ..startup
@@ -668,7 +667,8 @@ pub(super) fn launch_administrator_all_privileges(
     .map_err(|e| TaskError::win("DuplicateTokenEx", e))?;
     let primary = Handle(primary);
     enable_all_token_privileges(primary.0)?;
-    // Use `CreateProcessWithTokenW` unless `SeAssignPrimaryTokenPrivilege` is held.
+    // 除非持有 `SeAssignPrimaryTokenPrivilege`，否则使用
+    // `CreateProcessWithTokenW`。
     let mut sys_impersonation = impersonate_system(session_id).ok().map(|(_, scope)| scope);
     let prefer_secondary_logon = sys_impersonation.is_none();
     spawn_with_primary_token(
@@ -778,8 +778,8 @@ mod tests {
         .expect("duplicate own token");
         let dup = Handle(dup);
 
-        // Disable all privileges first so we prove `enable_all_token_privileges`
-        // flips disabled privileges back to `SE_PRIVILEGE_ENABLED`.
+        // 先禁用全部特权，以此证明 `enable_all_token_privileges` 能把已禁用的
+        // 特权翻回 `SE_PRIVILEGE_ENABLED`。
         let _ = unsafe { AdjustTokenPrivileges(dup.0, true, None, 0, None, None) };
 
         let count = enable_all_token_privileges(dup.0).expect("enable all privileges");

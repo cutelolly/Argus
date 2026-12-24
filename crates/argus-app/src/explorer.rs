@@ -1,4 +1,4 @@
-//! Restart only the current desktop shell, retaining its account and desktop.
+//! 只重启当前桌面外壳，保留其账户与桌面。
 
 #[cfg(windows)]
 mod process;
@@ -78,9 +78,8 @@ pub fn current() -> Option<Identity> {
     None
 }
 
-/// No process is the Windows desktop shell here, so none is held back by
-/// this check; ending one is refused where it would be carried out
-/// (`commands::terminate`).
+/// 此处没有进程是 Windows 桌面外壳，因此没有进程会被该检查拦下；结束某个
+/// 进程的操作会在其真正执行处被拒绝（`commands::terminate`）。
 #[cfg(not(windows))]
 pub fn check_termination(_pid: u32) -> Result<(), argus_core::actions::ActionError> {
     Ok(())
@@ -154,7 +153,7 @@ mod native {
                 },
             )
         }
-        // Private helper exit codes keep the stage and native Win32 failure together.
+        // 私有助手退出码把阶段与原生 Win32 失败信息绑定在一起。
         pub(super) fn exit_code(&self) -> u32 {
             if self.code > 0xffff {
                 return self.code;
@@ -254,7 +253,7 @@ mod native {
         inspect(false).ok().map(|s| s.identity)
     }
 
-    /// All UI termination routes share this check before reaching a privileged backend.
+    /// 所有 UI 结束操作路径在到达特权后端之前都共用此检查。
     pub fn check_termination(pid: u32) -> Result<(), argus_core::actions::ActionError> {
         if pid != 0 && pid == shell_pid() {
             return Err(argus_core::actions::ActionError::DesktopShell);
@@ -431,9 +430,8 @@ mod native {
         }
     }
 
-    /// An exit request may destroy the shell windows, then hang in DLL teardown or
-    /// error reporting. Once exit was requested, returning early cannot cancel it:
-    /// finish shutdown using the exact handle acquired before touching the shell.
+    /// 退出请求可能先摧毁外壳窗口，然后在 DLL 卸载或错误报告中挂起。一旦请求
+    /// 退出，提前返回也无法取消它：必须使用触碰外壳之前取得的句柄完成关闭。
     pub(super) fn finish_shutdown(process: HANDLE, graceful_ms: u32) -> Result<bool, RestartError> {
         finish_shutdown_with(
             unsafe { GetProcessId(process) },
@@ -464,8 +462,8 @@ mod native {
         }
         let forcing = Instant::now();
         let terminated = terminate();
-        // Access denied can mean teardown is already in progress. Keep the
-        // suspended replacement until the original process signals or we time out.
+        // 访问被拒绝可能意味着外壳已在卸载。保持替换外壳挂起，直到原进程发出
+        // 信号或超时。
         log::info!(
             "Explorer restart: stage=ForceShutdown; old_pid={pid}; graceful_ms={}; terminate_hresult=0x{:08X}; timeout_ms={FORCE_SHUTDOWN_TIMEOUT_MS}",
             forcing.duration_since(started).as_millis(),
@@ -493,9 +491,8 @@ mod native {
 
     fn restart_shell(shell: Shell) -> Result<(), RestartError> {
         let old = shell.identity;
-        // Reject third-party taskbar replacements before touching the shell,
-        // while still allowing recovery when Explorer's own taskbar is hidden,
-        // hung, or already destroyed.
+        // 在触碰外壳之前拒绝第三方任务栏替换；但当 Explorer 自带任务栏被隐藏、
+        // 挂起或已被摧毁时，仍允许恢复。
         let tray = match find_taskbar(old.pid, false) {
             Taskbar::Foreign => return Err(RestartError::new(ErrorKind::Unsupported, 50)),
             Taskbar::Owned(hwnd) => Some(hwnd),
@@ -503,15 +500,14 @@ mod native {
         };
         let graceful =
             tray.is_some_and(|tray| responsive(unsafe { GetShellWindow() }) && responsive(tray));
-        // Prepare the replacement shell using kernel handles before ending the
-        // old shell; this works even when Explorer's message loop is already hung.
+        // 在结束旧外壳之前用内核句柄准备好替换外壳；即使 Explorer 的消息循环
+        // 已经挂起，这一步也能成功。
         let prepared = process::Prepared::new(&shell)?;
         if current() != Some(old) {
             return Err(RestartError::new(ErrorKind::Stale, 1168));
         }
-        // Re-check taskbar ownership after preparing the replacement so a
-        // third-party shell that appeared in between is rejected before ending
-        // the existing Explorer.
+        // 准备好替换外壳后再检查一次任务栏归属，这样在此期间冒出来的第三方
+        // 外壳会在结束现有 Explorer 之前被拒绝。
         let live_tray = find_taskbar(old.pid, false);
         if matches!(live_tray, Taskbar::Foreign) {
             return Err(RestartError::new(ErrorKind::Unsupported, 50));
@@ -529,8 +525,8 @@ mod native {
                 );
                 false
             } else if let Err(e) =
-                // Explorer's own Exit Explorer request (also used by ExplorerPatcher's
-                // ExitExplorer) avoids Restart Manager's session-ending notifications.
+                // Explorer 自带的"退出 Explorer"请求（ExplorerPatcher 的
+                // ExitExplorer 也在用）会避开 Restart Manager 的会话结束通知。
                 unsafe {
                     PostMessageW(Some(tray), EXIT_EXPLORER, WPARAM(0), LPARAM(0))
                 }
@@ -553,8 +549,8 @@ mod native {
         };
         let forced = finish_shutdown(shell.process.0, if graceful_sent { 5000 } else { 0 })?;
         drop(shell);
-        // Any non-graceful or forced exit may trigger Windows' own AutoRestartShell
-        // recovery. Give that shell a chance to settle; do not launch a second Explorer.
+        // 任何非优雅或强制退出都可能触发 Windows 自带的 AutoRestartShell 恢复。
+        // 给那个外壳一点时间稳定；不要再启动第二个 Explorer。
         if (forced || !graceful_sent) && wait_ready(old, Duration::from_secs(2)) {
             log::info!(
                 "Explorer restart: system recovered desktop; new_pid={}",
@@ -589,8 +585,7 @@ mod native {
         }
         let _guard = Restarting;
         let result = (|| {
-            // Acquire termination access before changing the desktop, so denied
-            // permissions cannot strand it halfway through a failed shutdown.
+            // 在改动桌面之前先取得结束权限，这样权限被拒时不会让关闭半途而废。
             let shell = inspect(true)?;
             if shell.identity != (Identity { pid, create_time }) {
                 return Err(RestartError::new(ErrorKind::Stale, 1168));
@@ -684,7 +679,7 @@ mod tests {
         let error = verify_shell_token(elevated.0, own.0).unwrap_err();
         assert!(matches!(error.kind, ErrorKind::Permission));
         assert_eq!(error.code, 5);
-        // An elevated Argus may restart an ordinary desktop, retaining its token.
+        // 已提权的 Argus 可以重启普通桌面，且保留其令牌。
         verify_shell_token(own.0, elevated.0).unwrap();
         assert!(verify_replacement_token(elevated.0, own.0).is_err());
         assert!(verify_replacement_token(own.0, elevated.0).is_err());
@@ -799,7 +794,7 @@ mod tests {
         assert!(!finish_shutdown(original.handle(), 0).unwrap());
     }
 
-    // Advance a fake process clock without sleeping or touching the live shell.
+    // 推进一个伪造的进程时钟，既不睡眠也不触碰真实外壳。
     fn simulate_shutdown(
         exit_at_ms: Option<u32>,
         denied: bool,

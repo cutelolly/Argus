@@ -1,17 +1,13 @@
-//! Whether the installer is replacing a program file. While the installer's
-//! helper (`installer::run_mode`) replaces it, it holds a named mutex for the
-//! file (`hold`). The bridge an AI client starts from the same file
-//! (`argus --mcp`) checks for it (`underway`) and exits at once: a client
-//! that reconnects as soon as the installer ends its bridge would otherwise
-//! start another one from the file being replaced, which keeps the installer
-//! from replacing it (GitHub issue 699).
+//! 判断安装程序是否正在替换某个程序文件。安装程序的助手（`installer::run_mode`）
+//! 替换文件期间，会为该文件持有一个命名互斥锁（`hold`）。AI 客户端从同一文件
+//! （`argus --mcp`）启动的桥接进程会检测它（`underway`）并立即退出：否则，
+//! 客户端一旦在安装程序结束时重连，就会从被替换的文件再启动一个桥接进程，
+//! 使安装程序无法完成替换（GitHub issue 699）。
 use std::path::Path;
 
-/// The mutex's name for the program file at `path`. It is the file's own, so
-/// that another copy of Argus (a portable one) is not taken for it: the
-/// file's canonical path in lower case, hashed with FNV-1a, which stays the
-/// same across builds, as the helper is the new version and the bridge the
-/// old one.
+/// 位于 `path` 的程序文件对应的互斥锁名。它专属于该文件，因此不会把另一份
+/// Argus（便携版）误认为它：文件的规范化路径转小写后按 FNV-1a 取哈希，跨
+/// 构建保持不变，因为助手是新版本而桥接进程是旧版本。
 pub fn mutex_name(path: &Path) -> String {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     format!(
@@ -35,33 +31,31 @@ mod native {
     };
     use windows::core::HSTRING;
 
-    /// The mutex, held until dropped.
+    /// 互斥锁句柄，持有到被销毁为止。
     pub struct Hold(HANDLE);
 
     impl Drop for Hold {
         fn drop(&mut self) {
-            // SAFETY: The handle came from CreateMutexW and is closed once.
+            // SAFETY：句柄来自 CreateMutexW，只关闭一次。
             unsafe {
                 let _ = CloseHandle(self.0);
             }
         }
     }
 
-    /// Marks the program file at `path` as being replaced until the result
-    /// is dropped; none when the mutex could not be made, which only leaves
-    /// bridges free to start.
+    /// 标记位于 `path` 的程序文件正在被替换，直到返回值被销毁；无法创建互斥锁
+    /// 时返回 None，此时只会让桥接进程自由启动。
     pub fn hold(path: &Path) -> Option<Hold> {
         let name = HSTRING::from(super::mutex_name(path));
-        // SAFETY: The name is a valid wide string; the mutex is not owned.
+        // SAFETY：name 是合法的宽字符串；不持有互斥锁的所有权。
         unsafe { CreateMutexW(None, false, &name) }.ok().map(Hold)
     }
 
-    /// Whether the installer is replacing the program file at `path`. The
-    /// mutex of an elevated installer cannot be opened by a standard user,
-    /// and that refusal tells as much as an opened mutex.
+    /// 安装程序是否正在替换位于 `path` 的程序文件。已提权安装程序的互斥锁无法
+    /// 被标准用户打开，而这种拒绝与成功打开所传达的含义相同。
     pub fn underway(path: &Path) -> bool {
         let name = HSTRING::from(super::mutex_name(path));
-        // SAFETY: The name is a valid wide string; the handle is closed here.
+        // SAFETY：name 是合法的宽字符串；句柄在此处关闭。
         match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
             Ok(handle) => {
                 unsafe {
@@ -84,8 +78,8 @@ mod tests {
 
     #[test]
     fn the_name_is_the_file_s_own_whatever_its_case_and_stays_across_builds() {
-        // The published FNV-1a 64 test vectors: the name must not change
-        // between the version that holds it and the one that checks it.
+        // 已公开的 FNV-1a 64 位测试向量：该名字在持锁版本与检测版本之间
+        // 不得改变。
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a("a"), 0xaf63_dc4c_8601_ec8c);
         let installed = mutex_name(Path::new("Z:\\Missing\\Argus\\argus.exe"));

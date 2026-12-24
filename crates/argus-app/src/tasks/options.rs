@@ -24,8 +24,7 @@ impl TaskIdentity {
     }
 }
 
-/// Zeroizes its heap buffer, spare capacity included, on drop so credentials
-/// do not linger in memory.
+/// 在销毁时清零其堆缓冲区（含备用容量），使凭据不在内存中残留。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretString(String);
@@ -106,7 +105,7 @@ impl TaskOptions {
     }
 }
 
-/// Whether launching `options` requires the high-risk `sudo`-style warning.
+/// 启动 `options` 是否需要高风险的 `sudo` 式警告。
 pub fn requires_danger_warning(identity: TaskIdentity, all_privileges: bool) -> bool {
     all_privileges
         || matches!(

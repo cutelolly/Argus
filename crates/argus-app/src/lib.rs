@@ -1,4 +1,4 @@
-//! Application services separated from rendering and platform window lifecycle.
+//! 与渲染和平台窗口生命周期分离的应用服务层。
 pub mod automation;
 pub mod channel;
 pub mod commands;

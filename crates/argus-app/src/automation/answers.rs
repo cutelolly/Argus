@@ -1,16 +1,13 @@
-//! The answers to queries, from what the instance has measured already.
+//! 基于实例已测得的数据回答查询。
 //!
-//! Left out whatever the query: command lines and environments, account and
-//! domain names, network connections and their addresses, adapters' MAC and
-//! IP addresses, serial numbers, a service's command line and a startup
-//! item's arguments. Paths write the user's folders as variables
-//! (`format::path`). Disk details (SMART) and file handle scans are no
-//! queries at all: the first sends commands to storage drivers, some of
-//! which (Intel RST) have hung or crashed on them, and the second reads
-//! which files every process holds.
+//! 任何查询都不会返回以下内容：命令行与环境变量、账户与域名、网络连接及其
+//! 地址、适配器的 MAC 与 IP 地址、序列号、服务的命令行以及启动项的参数。
+//! 路径把用户文件夹写成变量形式（`format::path`）。磁盘详细信息（SMART）与
+//! 文件句柄扫描根本不作为查询存在：前者会向存储驱动发送命令，部分驱动
+//! （Intel RST）曾因此挂起或崩溃；后者会读取每个进程占用的文件。
 //!
-//! Quantities carry their unit in their name (`memoryMiB`, `readKiBps`);
-//! what is not known is null, never 0.
+//! 数值的单位写在名字里（`memoryMiB`、`readKiBps`）；未知的值为 null，绝不
+//! 是 0。
 
 use std::ops::Range;
 use std::path::Path;
@@ -34,18 +31,17 @@ use crate::tasks_timeline::{TaskResourceSample, TaskSeriesView};
 use super::format::{iso, kibps, mib, path, round1};
 use super::protocol::{HistorySort, ProcessSort, Query, Refusal, SeriesMetrics};
 
-/// What answers are made of. The host gives the instance's own state.
+/// 回答所依赖的数据源。宿主负责提供实例自身的状态。
 pub trait Sources {
-    /// The latest sample.
+    /// 最新一次采样。
     fn snapshot(&self) -> Option<Arc<Snapshot>>;
-    /// Runs `read` with the history folder, under the lock that keeps it
-    /// from moving meanwhile.
+    /// 在历史目录不被移动的锁保护下，用历史目录执行 `read`。
     fn history(&self, read: &mut dyn FnMut(&Path));
-    /// Whether history is being recorded now.
+    /// 当前是否正在记录历史。
     fn recording(&self) -> bool;
     fn services(&self) -> Result<Vec<ServiceInfo>, String>;
     fn startup(&self) -> Vec<StartupItem>;
-    /// Task records are optional for non-window hosts and test sources.
+    /// 任务记录对无窗口宿主与测试数据源为可选。
     fn tasks(&self) -> Option<crate::tasks_timeline::TaskOverview> {
         None
     }
@@ -73,17 +69,17 @@ pub trait Sources {
     fn wireshark(&self) -> Option<WiresharkInstall> {
         None
     }
-    /// Unix milliseconds.
+    /// Unix 毫秒。
     fn now(&self) -> i64;
-    /// Seconds east of UTC in local time at that moment.
+    /// 该时刻本地时间的 UTC 东向偏移（秒）。
     fn offset_at(&self, ms: i64) -> i32;
-    /// Folders written as their variables in paths, longest first.
+    /// 路径中以变量形式写出的文件夹，较长的优先。
     fn folders(&self) -> &[(String, &'static str)];
 }
 
 pub type Refused = (Refusal, String);
 
-/// The programs that start a bridge for another without being the client.
+/// 替其他程序启动桥接进程、但本身不是客户端的程序。
 const LAUNCHERS: &[&str] = &[
     "cmd.exe",
     "powershell.exe",
@@ -93,14 +89,14 @@ const LAUNCHERS: &[&str] = &[
     "sh.exe",
 ];
 
-/// The AI client that started the bridge `bridge`, as the settings page names
-/// it: its parent, past shells that only launched it, by its description or
-/// else its name. None while the bridge is not in the sample yet.
+/// 启动桥接进程 `bridge` 的 AI 客户端，按设置页的叫法：取其父进程、以及此前
+/// 只是启动它的 shell，优先按其描述名、否则按其进程名。桥接进程尚未出现在
+/// 采样中时为 None。
 pub fn client_of(snapshot: &Snapshot, bridge: u32) -> Option<String> {
     let find = |pid: u32| snapshot.processes.iter().find(|p| p.pid == pid);
     let mut child = find(bridge)?;
     for _ in 0..4 {
-        // A parent started after its child is another process with a reused ID.
+        // 晚于其子进程启动的"父进程"是 ID 被复用的另一个进程。
         let parent = find(child.ppid)
             .filter(|p| p.pid != child.pid && p.create_time.0 <= child.create_time.0)?;
         if !LAUNCHERS
@@ -132,7 +128,7 @@ fn client_name(value: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The longest range a history query reads, as the history page allows.
+/// 历史查询可读取的最长范围，与历史页所允许的一致。
 const MAX_RANGE_MS: i64 = 400 * 24 * 3600 * 1000;
 
 pub fn answer(query: &Query, sources: &dyn Sources) -> Result<Value, Refused> {
@@ -183,8 +179,8 @@ pub fn answer(query: &Query, sources: &dyn Sources) -> Result<Value, Refused> {
             let mut overview = sources
                 .tasks()
                 .ok_or_else(|| unavailable("Task recording is not available."))?;
-            // Keep the stdio reply below the host's 1 MiB bound even after
-            // long tasks with hundreds of descendants.
+            // 即使长任务有数百个后代进程，也要把 stdio 回复控制在宿主的 1 MiB
+            // 上限以内。
             overview.tasks.truncate(30);
             for task in &mut overview.tasks {
                 task.processes.truncate(100);
@@ -410,8 +406,7 @@ fn overview(sources: &dyn Sources) -> Result<Value, Refused> {
     }))
 }
 
-/// Disk bytes per second, read and written; the process's I/O where disk
-/// traffic is not measured.
+/// 每秒磁盘字节数（读与写）；磁盘流量未测量时取进程自身的 I/O。
 fn disk_rates(p: &ProcessRow) -> (Option<u64>, Option<u64>) {
     (p.disk_read, p.disk_write)
 }
@@ -493,7 +488,7 @@ fn processes(
         "matched": matched,
     });
     if by_name {
-        // name (lower case) → (shown name, processes, sums)
+        // 名字（小写）→（显示名、进程列表、各项汇总）
         let mut groups: Vec<(String, Vec<&ProcessRow>)> = Vec::new();
         rows.sort_by_key(|p| p.name.to_lowercase());
         for p in rows {
@@ -630,8 +625,8 @@ fn process(sources: &dyn Sources, pid: u32) -> Result<Value, Refused> {
     }))
 }
 
-/// The catalog gives the last recorded label in the requested range. Two
-/// directions for one device are expected, but never combine different IDs.
+/// 目录给出所请求范围内最后一次记录的标签。一个设备应有两个方向，但绝不
+/// 能把不同 ID 混在一起。
 fn adapter_keys(channels: &[history::HistoryChannel], name: &str) -> Result<[String; 2], Refused> {
     let mut ids = channels
         .iter()
@@ -686,11 +681,11 @@ fn series(
         };
         match metrics {
             SeriesMetrics::Keys(keys) => {
-                // Check the catalog after reading so expired keys count as unrecorded.
+                // 先读数据再查目录，这样已过期的键按"无记录"处理。
                 let series = read(keys);
                 let mut channels = catalog()?;
-                // A new adapter can appear in the catalog after the sample read.
-                // Unlike optional sensors, a recorded adapter always has numeric rates.
+                // 采样读取之后，目录中可能出现新的适配器。与可选传感器不同，
+                // 已记录的适配器始终有数值型速率。
                 channels.retain(|c| {
                     c.group != "network" || c.device.is_none() || has_rate(&series, &c.key)
                 });
@@ -711,7 +706,7 @@ fn series(
                 let channels = catalog()?;
                 let keys = adapter_keys(&channels, name)?;
                 let series = read(&keys);
-                // Retention can remove the adapter's day while unrelated timestamps survive.
+                // 保留策略可能已删掉该适配器所在的日期，而无关时间戳仍在。
                 if !keys.iter().all(|key| has_rate(&series, key)) {
                     return Err(unavailable(
                         "This range does not contain both adapter rates. Check list_history_metrics.",
@@ -725,8 +720,8 @@ fn series(
         return Err(unavailable("Nothing was recorded in this range."));
     }
     let time = Times(sources);
-    // The reader can return individual samples or cap its width at six hours.
-    // Keep whole source buckets together. The last group includes the endpoint.
+    // 读取器可能返回单个采样，也可能按六小时为宽度封顶。保持完整的源数据桶
+    // 不拆分；最后一组包含区间终点。
     let merge = series.ts.len() > points;
     let width = if merge {
         wanted.div_ceil(bucket as u64) as i64 * bucket

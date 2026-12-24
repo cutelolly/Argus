@@ -1,4 +1,4 @@
-//! Only announce a background interval actually used on this trip away.
+//! 只声明本次离开期间实际使用过的后台间隔。
 use super::{ACTIVITY, Duration, Instant, WindowState};
 
 pub(super) struct Period {
@@ -28,7 +28,7 @@ impl Period {
         if started < self.since {
             return;
         }
-        // A visible monitor or flyout keeps the sampler in Shown.
+        // 有可见显示器或弹出窗口时，采样器保持在 Shown 状态。
         self.mixed |=
             paused || state != self.expected || self.interval.is_some_and(|d| d != interval);
         self.interval = Some(interval);

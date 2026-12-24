@@ -1,11 +1,9 @@
-//! Portable export and import of Argus settings and interface preferences.
+//! Argus 设置与界面偏好的便携导出与导入。
 //!
-//! Machine-bound, installation-bound and security-sensitive settings are
-//! governed by one shared rule ([`keep_local`]): exporting resets them to
-//! defaults before sparse serialization so they never enter the file, and
-//! importing copies the local machine's current values back over whatever the
-//! file contained. Preferences learned from what ran on this computer follow
-//! the same rule ([`keep_local_preferences`]).
+//! 绑定机器、绑定安装和涉及安全的设置遵循同一条共同规则（[`keep_local`]）：
+//! 导出前把它们重置为默认值再做稀疏序列化，使它们绝不进入文件；导入时把本机
+//! 当前的值覆盖回文件中无论写了什么。在本机使用过程中学到的偏好遵循同一规则
+//! （[`keep_local_preferences`]）。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -19,21 +17,18 @@ use super::Settings;
 use super::store::saved_value;
 use crate::preferences::{FilePreferenceStore, Preferences};
 
-/// Current `argusConfig` format version written on export and accepted on import.
+/// 导出时写出、导入时接受的当前 `argusConfig` 格式版本。
 pub const FORMAT_VERSION: u64 = 1;
 
-/// Maximum accepted configuration file size on import (4 MiB).
+/// 导入时接受的配置文件大小上限（4 MiB）。
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Copies machine-local, installation-local and security-sensitive settings
-/// from `local` onto `target`: the onboarding and seen version, the history
-/// folder, hardware acceleration and the graphics adapter, kernel sensors
-/// (enabling them installs a driver), AI access and the desktop monitor's
-/// position on screen.
+/// 把绑定本机、绑定安装和涉及安全的设置从 `local` 复制到 `target`：引导进度
+/// 与已见版本、历史目录、硬件加速与图形适配器、内核传感器（启用它们会安装
+/// 驱动）、AI 访问以及桌面监视器在屏幕上的位置。
 ///
-/// Export passes `&Settings::default()` as `local` so sparse serialization
-/// omits every excluded field; import passes the running machine's current
-/// `Settings` so local values survive untouched.
+/// 导出时把 `&Settings::default()` 作为 `local` 传入，使稀疏序列化省略所有
+/// 被排除字段；导入时传入本机当前的 `Settings`，使本机值原样保留。
 pub fn keep_local(target: &mut Settings, local: &Settings) {
     target.onboarding = local.onboarding;
     target.seen_version.clone_from(&local.seen_version);
@@ -46,26 +41,23 @@ pub fn keep_local(target: &mut Settings, local: &Settings) {
     target.desktop_monitor.position = local.desktop_monitor.position;
 }
 
-/// Combines imported settings with the local machine's preserved fields.
+/// 把导入的设置与本机保留的字段合并。
 pub fn merge_settings(imported: &Settings, local: &Settings) -> Settings {
     let mut merged = imported.clone();
     keep_local(&mut merged, local);
     merged
 }
 
-/// The preference in which the history page keeps what the programs seen
-/// running were: which sort as apps or as Windows' own, and the marks after
-/// their names (32-bit, signature invalid, unsigned). It names the programs
-/// that ran here, so it goes with the history and not with the
-/// configuration.
+/// 历史页用于记住"所见运行程序是什么"的偏好：哪些归类为应用、哪些归类为
+/// Windows 自身程序，以及名字后面的标记（32 位、签名无效、未签名）。它记录
+/// 在此运行过的程序，因此随历史走、不随配置走。
 pub const HISTORY_KINDS: &str = "history.kinds";
 
-/// Preferences learned from what ran on this computer rather than chosen.
+/// 在本机使用过程中学到的偏好，而非用户主动选择的。
 const LOCAL_PREFERENCES: [&str; 1] = [HISTORY_KINDS];
 
-/// Copies the preferences learned on this computer from `local` onto
-/// `target`, removing those `local` does not have. Export passes no
-/// preferences as `local`, import the running ones.
+/// 把在本机学到的偏好从 `local` 复制到 `target`，并删除 `local` 中没有的项。
+/// 导出时传入空偏好作为 `local`，导入时传入正在运行的偏好。
 pub fn keep_local_preferences(target: &mut Preferences, local: &Preferences) {
     for key in LOCAL_PREFERENCES {
         match local.get(key) {
@@ -75,14 +67,14 @@ pub fn keep_local_preferences(target: &mut Preferences, local: &Preferences) {
     }
 }
 
-/// Combines imported preferences with those learned on this computer.
+/// 把导入的偏好与在本机学到的偏好合并。
 pub fn merge_preferences(imported: &Preferences, local: &Preferences) -> Preferences {
     let mut merged = imported.clone();
     keep_local_preferences(&mut merged, local);
     merged
 }
 
-/// Which stage of configuration export or import encountered a [`TransferError`].
+/// 配置导出或导入在哪一阶段遇到 [`TransferError`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TransferOp {
@@ -92,8 +84,8 @@ pub enum TransferOp {
     Restart,
 }
 
-/// Structured failure returned when reading, validating or writing a
-/// configuration file. Translated into localized UI text at the host boundary.
+/// 读取、校验或写入配置文件时返回的结构化失败。在宿主边界翻译为本地化的
+/// UI 文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferError {
     Io {
@@ -118,8 +110,8 @@ impl From<std::io::Error> for TransferError {
 }
 
 impl TransferError {
-    /// Reconstructs an [`std::io::Error`] carrying the OS code or kind for
-    /// localized system message lookup.
+    /// 重建一个带操作系统错误码或错误类型的 [`std::io::Error`]，用于查找
+    /// 本地化的系统消息。
     pub fn to_io_error(&self) -> Option<std::io::Error> {
         match self {
             Self::Io {
@@ -131,7 +123,7 @@ impl TransferError {
     }
 }
 
-/// Validated configuration parsed from an imported `.json` file.
+/// 从导入的 `.json` 文件解析并通过校验的配置。
 #[derive(Debug, Clone)]
 pub struct ImportedConfig {
     pub app_version: Option<String>,
@@ -150,8 +142,8 @@ struct ExportedFile<'a> {
     preferences: Preferences,
 }
 
-/// Formats `now` as an ISO 8601 / RFC 3339 timestamp with its UTC offset to the
-/// second, e.g. `2026-12-10T12:00:00+08:00`.
+/// 把 `now` 格式化为带 UTC 偏移的 ISO 8601 / RFC 3339 时间戳，精确到秒，
+/// 例如 `2026-12-10T12:00:00+08:00`。
 pub fn format_exported_at(now: OffsetDateTime) -> String {
     let offset = now.offset().whole_seconds();
     let sign = if offset < 0 { '-' } else { '+' };
@@ -169,9 +161,8 @@ pub fn format_exported_at(now: OffsetDateTime) -> String {
     )
 }
 
-/// Serializes in-memory `settings` and `preferences` into a pretty-printed
-/// UTF-8 JSON configuration bundle, omitting default settings and local-only
-/// fields and preferences.
+/// 把内存中的 `settings` 与 `preferences` 序列化为带缩进的 UTF-8 JSON 配置包，
+/// 省略默认设置以及仅本机的字段与偏好。
 pub fn export(
     settings: &Settings,
     preferences: &Preferences,
@@ -197,14 +188,13 @@ pub fn export(
     serde_json::to_vec_pretty(&payload)
 }
 
-/// Parses and validates raw bytes of a configuration file without modifying any
-/// local state.
+/// 解析并校验配置文件的原始字节，不修改任何本机状态。
 pub fn parse(bytes: &[u8]) -> Result<ImportedConfig, TransferError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(TransferError::TooLarge);
     }
-    // Text that does not parse is damaged only if it names itself an Argus
-    // configuration; anything else is some other file picked by mistake.
+    // 解析失败的文本只有在自称是 Argus 配置时才算损坏；其他情形都是误选的
+    // 别的文件。
     let value: Value = serde_json::from_slice(bytes).map_err(|_| {
         if bytes.windows(13).any(|w| w == b"\"argusConfig\"") {
             TransferError::Corrupt
@@ -262,9 +252,8 @@ pub fn parse(bytes: &[u8]) -> Result<ImportedConfig, TransferError> {
     })
 }
 
-/// Reads and validates a configuration file from disk, bounding memory usage to
-/// [`MAX_BYTES`]. Logs only the failed stage and I/O error category, never the
-/// file path or contents.
+/// 从磁盘读取并校验配置文件，把内存用量限制在 [`MAX_BYTES`]。只在日志中
+/// 记录失败的阶段与 I/O 错误类型，绝不记录文件路径或内容。
 pub fn read_file(path: &Path) -> Result<ImportedConfig, TransferError> {
     let file = std::fs::File::open(path).map_err(|error| {
         argus_core::diagnostics::warn(
@@ -289,9 +278,8 @@ pub fn read_file(path: &Path) -> Result<ImportedConfig, TransferError> {
     parse(&bytes)
 }
 
-/// Writes an exported configuration bundle atomically through a temporary file
-/// in the destination directory before replacing `path`. Logs only the failed
-/// stage and I/O error category, never the file path or contents.
+/// 通过目标目录中的临时文件原子地写出导出的配置包，然后替换 `path`。只在
+/// 日志中记录失败的阶段与 I/O 错误类型，绝不记录文件路径或内容。
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), TransferError> {
     let mut stage = "create config export temporary file";
     let result = write_atomic(path, bytes, &mut stage);
@@ -412,8 +400,8 @@ mod tests {
         let mut settings = custom_local_settings();
         settings.theme = Theme::Dark;
         settings.close_to_tray = false;
-        // `desktopMonitor` differs ONLY in `position` (which is local-only):
-        // the entire `desktopMonitor` key must be absent, not `{}`.
+        // `desktopMonitor` 只在 `position`（仅本机器字段）上与默认不同：
+        // 整个 `desktopMonitor` 键必须缺席，而不是 `{}`。
         let prefs = BTreeMap::from([
             ("migrations".into(), json!(1)),
             ("netUnit".into(), json!("bits")),
@@ -448,8 +436,8 @@ mod tests {
             );
         }
 
-        // When other desktopMonitor options differ from default, they export
-        // while `position` is still omitted.
+        // 当 desktopMonitor 的其他选项与默认值不同时，它们会导出，而 `position`
+        // 仍然省略。
         settings.desktop_monitor.enabled = true;
         settings.desktop_monitor.opacity = 80;
         let bytes = export(&settings, &prefs, "0.8.0", sample_time()).unwrap();
@@ -462,16 +450,16 @@ mod tests {
     #[test]
     fn import_merge_preserves_local_only_settings_and_resets_omitted_fields_to_default() {
         let mut local = custom_local_settings();
-        // Local non-excluded settings that are omitted from the imported file
-        // must revert to defaults rather than linger.
+        // 导入文件中省略的、不属于排除范围的本机设置必须恢复为默认值，而不是
+        // 残留旧值。
         local.close_to_tray = false;
         local.tray_icon = TrayIcon::Runner;
         local.update_channel = UpdateChannel::Beta;
         local.desktop_monitor.enabled = true;
         local.desktop_monitor.opacity = 70;
 
-        // Crafted file includes every local-only field with conflicting values
-        // to prove import ignores them, plus a subset of transferable settings.
+        // 手工构造的文件带上所有仅本机器字段并填入冲突值，以证明导入会忽略
+        // 它们；另外附一部分可迁移设置。
         let file = json!({
             "argusConfig": 1,
             "appVersion": "0.7.9",
@@ -500,16 +488,16 @@ mod tests {
         assert!(imported.exported_at.is_some());
 
         let merged = merge_settings(&imported.settings, &local);
-        // Transferable setting present in file:
+        // 文件中存在的可迁移设置：
         assert_eq!(merged.theme, Theme::Light);
         assert_eq!(merged.desktop_monitor.layout, DeskLayout::Strip);
-        // Transferable settings omitted from file revert to defaults:
+        // 文件中省略的可迁移设置恢复为默认值：
         assert!(merged.close_to_tray);
         assert_eq!(merged.tray_icon, TrayIcon::default());
         assert_eq!(merged.update_channel, UpdateChannel::default());
         assert!(!merged.desktop_monitor.enabled);
         assert_eq!(merged.desktop_monitor.opacity, 100);
-        // Local-only settings keep the machine's current values:
+        // 仅本机设置保留本机当前值：
         assert_eq!(merged.onboarding, local.onboarding);
         assert_eq!(merged.seen_version, local.seen_version);
         assert_eq!(merged.history_dir, local.history_dir);
@@ -545,8 +533,8 @@ mod tests {
             assert!(!String::from_utf8_lossy(&bytes).contains(name), "{name}");
         }
 
-        // A file that carries them anyway (another build, or edited) does
-        // not replace what this computer learned, nor fills it in.
+        // 文件若仍带着它们（来自其他构建版本，或被手工编辑），既不会替换本机
+        // 学到的内容，也不会补填进去。
         let other = json!({"apps": ["fabrikam.exe"], "unsigned": ["fabrikam.exe"]});
         let file = json!({
             "argusConfig": 1,
@@ -606,7 +594,7 @@ mod tests {
 
     #[test]
     fn rejects_corrupt_json_and_non_object_sections() {
-        // Not JSON at all: some other file, unless it names itself a configuration.
+        // 根本不是 JSON：属于别的文件，除非它自称是配置文件。
         for other in [
             b"".as_slice(),
             b"{broken".as_slice(),
@@ -731,7 +719,7 @@ mod tests {
         };
         let merged = merge_settings(&imported.settings, &destination_local);
 
-        // Re-exporting from the destination produces identical transferable JSON.
+        // 在目标机器上重新导出，产生完全相同的可迁移 JSON。
         let reexported = export(&merged, &imported.preferences, "0.8.0", sample_time()).unwrap();
         assert_eq!(reexported, bytes);
     }

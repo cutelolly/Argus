@@ -1,14 +1,13 @@
-//! What closing the main window takes away with Argus when it exits: the
-//! interface asks first while that is a monitor on screen.
+//! 关闭主窗口时，Argus 退出会一并带走什么：只要屏幕上还留着一个监视器，
+//! 界面就会先询问。
 use super::Settings;
 
-/// The monitors the settings have on screen.
+/// 设置所报告的当前屏幕上的监视器。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShownMonitors {
-    /// The taskbar monitor, while it is on.
+    /// 任务栏监视器（当其开启时）。
     pub taskbar: bool,
-    /// The desktop monitor, while it is on with something to show
-    /// (`DesktopMonitor::shown`).
+    /// 桌面监视器（当其开启且有内容可显示时，见 `DesktopMonitor::shown`）。
     pub desktop: bool,
 }
 
@@ -26,8 +25,8 @@ impl Settings {
         }
     }
 
-    /// The monitors that closing the main window takes away: those on
-    /// screen, unless closing it keeps Argus running in the background.
+    /// 关闭主窗口时会带走的监视器：屏幕上的那些，除非关闭后让 Argus 继续在
+    /// 后台运行。
     pub fn closing_takes(&self) -> ShownMonitors {
         if self.close_to_tray {
             ShownMonitors::default()
@@ -58,7 +57,7 @@ mod tests {
             let takes = settings(false, taskbar, desktop).closing_takes();
             assert_eq!(takes, ShownMonitors { taskbar, desktop });
             assert!(takes.any());
-            // Kept running in the background, the monitors stay.
+            // 保持在后台运行时，监视器保留。
             assert!(!settings(true, taskbar, desktop).closing_takes().any());
         }
         assert!(!settings(false, false, false).closing_takes().any());

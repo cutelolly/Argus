@@ -1,5 +1,4 @@
-//! The sampling thread: produces snapshots on a fixed cadence and streams them
-//! to renderer subscribers through a local channel.
+//! 采样线程：按固定节奏产生快照，并通过本地通道推送给渲染订阅者。
 
 use std::io;
 use std::path::PathBuf;
@@ -27,30 +26,29 @@ use argus_core::watch::{WatchAction, WatchError, WatchRecorder, WatchView};
 #[cfg(windows)]
 use argus_service::{DiskClient, FileClient, NetworkClient, RuleRunner, SensorClient};
 
-/// Shortest window over which CPU percentages are still meaningful.
+/// CPU 百分比仍有意义的最短窗口。
 #[cfg(any(windows, test))]
 const MIN_SAMPLE_GAP: Duration = Duration::from_millis(250);
-/// Cadence while the window is minimized or in the tray until the settings
-/// say otherwise: history and the process rules keep going, and the first
-/// frame after showing is fresh, at a fraction of the cost.
+/// 窗口最小化或位于托盘时的采样节奏（设置另有规定除外）：历史记录与进程规则
+/// 继续运行，且窗口重新显示后的第一帧就是新数据，代价却只有原先的一小部分。
 pub const BACKGROUND_INTERVAL: Duration = Duration::from_secs(5);
-/// Cadence while the view is paused, for history and the rules.
+/// 视图暂停时的采样节奏，供历史记录与规则使用。
 #[cfg(any(windows, test))]
 const PAUSED_INTERVAL: Duration = Duration::from_secs(5);
 pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(1000);
 
-/// What the window is doing, as far as the cadence goes.
+/// 从采样节奏角度看窗口当前的状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowState {
     Shown,
     Minimized,
-    /// Hidden in the tray, or not shown yet (started with --hidden).
+    /// 隐藏在托盘中，或尚未显示（以 --hidden 启动）。
     Hidden,
 }
 
 type Probe = Box<dyn Fn() -> WindowState + Send>;
 
-/// Last completed sample, including ticks that were not sent to a paused UI.
+/// 最近一次完成的采样，包括尚未发送给已暂停 UI 的那些节拍。
 #[cfg(windows)]
 #[derive(Clone, Copy, Default)]
 pub struct Activity {
@@ -94,9 +92,8 @@ pub fn activity() -> Activity {
     }
 }
 
-/// Publish an action's refresh once a native process query that started after
-/// it is accepted. Cached rows and late pre-action replies
-/// must not consume it, even when their enclosing snapshot is newly built.
+/// 当一个在操作之后发起的原生进程查询被接受时，才发布该操作的刷新。缓存行
+/// 和迟到的操作前回复绝不能消费它，即使它们所包含的快照是新构建的。
 #[cfg(any(windows, test))]
 fn publish_refresh(pending: &mut Option<Instant>, observed: Option<Instant>) -> bool {
     let Some(requested) = *pending else {
@@ -109,8 +106,8 @@ fn publish_refresh(pending: &mut Option<Instant>, observed: Option<Instant>) -> 
     ready
 }
 
-/// Send the first snapshot before starting ETW. Once the initial decision
-/// has been made, even paused history ticks may retry a missing source.
+/// 在启动 ETW 之前发送第一个快照。一旦初始决定已做出，即使是已暂停的历史
+/// 节拍也可以重试缺失的源。
 #[cfg(any(windows, test))]
 fn publish_sample(
     subscriber: &mut Option<Channel<Snapshot>>,
@@ -125,8 +122,8 @@ fn publish_sample(
         *subscriber = None;
         return;
     }
-    // Column visibility includes both provisional and service data. Neither
-    // determines when the local reader should start or restart.
+    // 列可见性同时包含临时数据与服务数据。两者都不决定本地读取器何时应启动
+    // 或重启。
     match local {
         LocalNetworkState::Starting if send => poll_network(true),
         LocalNetworkState::Stopped
@@ -138,16 +135,15 @@ fn publish_sample(
     }
 }
 
-/// Task state is shared with host command handlers. The sampler takes the
-/// mutex once per accepted sample; commands hold it only for the short state
-/// mutation and atomic file write, never during collection.
+/// 任务状态与宿主命令处理器共享。采样器每接受一次采样获取一次互斥锁；命令
+/// 仅在短暂的状态变更和原子文件写入时持有它，采集期间绝不持有。
 pub type TaskTimelineHandle = Arc<std::sync::Mutex<TaskTimeline>>;
 
-/// Immediate operations that must be acknowledged before the UI reports them.
+/// 必须在 UI 报告前确认完成的即时操作。
 pub enum TaskControl {
-    /// Create or replace the shared recorder after startup.
+    /// 启动后创建或替换共享的记录器。
     Install(TaskTimelineHandle),
-    /// Ask the sampler to persist after a completed mutation.
+    /// 要求采样器在一次变更完成后进行持久化。
     Save,
 }
 
@@ -155,33 +151,32 @@ pub enum Control {
     Shutdown(Sender<()>),
     Subscribe(Channel<Snapshot>),
     SetInterval(Duration),
-    /// How often to sample while minimized and while in the tray.
+    /// 最小化和在托盘中时的采样间隔。
     SetBackgroundIntervals {
         minimized: Duration,
         tray: Duration,
     },
     SetKernelSensors(bool),
-    /// Which process rows carry the counters only optional columns and the
-    /// details pane show. With `fill`, rows that join are sampled at once
-    /// rather than after an interval.
+    /// 哪些进程行携带可选列和详情面板才显示的计数器。使用 `fill` 时，新加入的
+    /// 行会立即采样，而非等待一个间隔后。
     SetExtraCounters {
         rows: argus_core::ExtraCounters,
         fill: bool,
     },
     SetPaused(bool),
-    /// Power transitions also stop history, rules and the independent sensor clock.
+    /// 电源状态切换也会停止历史、规则和独立传感器时钟。
     Standby(bool),
-    /// Take a sample now (e.g. right after ending a process, or on show).
+    /// 立即采样（例如结束一个进程之后，或窗口显示时）。
     Refresh,
-    /// Tells what the window is currently doing.
+    /// 告知窗口当前在做什么。
     SetWindowProbe(Probe),
-    /// Starts recording history into this folder, or stops with None.
+    /// 开始把历史记录到该目录，或以 None 停止。
     SetHistoryDir(Option<PathBuf>),
-    /// Replaces the task-timeline recorder state. Commands use the same lock
-    /// through `TaskControl` so a task is never mutated concurrently.
+    /// 替换任务时间线记录器状态。命令通过 `TaskControl` 使用同一把锁，因此任务
+    /// 绝不会被并发修改。
     Tasks(TaskControl),
     SetHistoryOptions(PathBuf, history::HistoryOptions),
-    /// Close both writers and acknowledge after maintenance has quiesced.
+    /// 关闭两个写入器，并在维护工作静止后确认。
     PauseHistory(Sender<()>),
     ResumeWatch {
         dir: PathBuf,
@@ -310,8 +305,8 @@ impl Maintenance {
 #[cfg(any(windows, test))]
 type SuspendedWatch = Box<dyn FnOnce(PathBuf) -> Result<WatchRecorder, WatchError> + Send>;
 
-/// Tracks the sampler's process-observation writer and active history directory
-/// so superseded or paused directory commands can never reopen an old folder.
+/// 跟踪采样器的进程观察写入器和活跃历史目录，使已被取代或已暂停的目录命令
+/// 绝不会重新打开旧文件夹。
 #[cfg(any(windows, test))]
 #[derive(Default)]
 pub(crate) struct WatchSlot {
@@ -395,14 +390,14 @@ pub struct Sampler {
     tx: Sender<Control>,
 }
 
-/// When the sampling thread samples: the next timed tick, and the last sample.
+/// 采样线程何时采样：下一个定时节拍，以及最后一次采样。
 #[cfg(any(windows, test))]
 struct Schedule {
     next_tick: Instant,
     last_sample: Instant,
-    /// The cadence when the last sample was taken.
+    /// 最后一次采样时使用的节奏。
     last_period: Duration,
-    /// No snapshot has been taken since the collector established its baselines.
+    /// 自采集器建立基线以来尚未拍过任何快照。
     first_sample: bool,
 }
 
@@ -421,15 +416,15 @@ impl Schedule {
         self.next_tick.saturating_duration_since(now)
     }
 
-    /// Start a new grid after wake. Keep the minimum gap on a quick off/on.
+    /// 唤醒后重新开始一个新的时间网格。快速息屏/亮屏时仍保持最短间隔。
     fn resume(&mut self, now: Instant) {
         self.next_tick = now.max(self.last_sample + MIN_SAMPLE_GAP);
     }
 
-    /// A changed cadence counts from the last sample.
+    /// 节奏变更从最后一次采样起重新计数。
     fn restart(&mut self, period: Duration) {
-        // Startup controls may choose a long foreground or tray interval.
-        // Keep the first snapshot due once the rate counters have a baseline.
+        // 启动阶段的控制命令可能会选择较长的前台或托盘间隔。
+        // 一旦速率计数器建立了基线，第一个快照仍按最短间隔到期。
         let wait = if self.first_sample {
             MIN_SAMPLE_GAP
         } else {
@@ -438,10 +433,9 @@ impl Schedule {
         self.next_tick = self.last_sample + wait;
     }
 
-    /// A timed tick. The next one stays on the grid of `period`, the cadence
-    /// of what the window is doing now (a full period from now after falling
-    /// behind); skipping ticks of the shown cadence instead made a 5 s
-    /// background cadence 6 s, or 10 s at a 5 s interval.
+    /// 一个定时节拍。下一个仍落在 `period` 所代表的当前窗口状态的网格上
+    /// （一旦落后，就从现在起算一个完整周期）；而跳过已显示状态的节拍曾使
+    /// 5 秒的后台节奏变成 6 秒，或 5 秒间隔下变成 10 秒。
     fn tick(&mut self, now: Instant, period: Duration) {
         self.next_tick += period;
         if self.next_tick < now {
@@ -449,10 +443,9 @@ impl Schedule {
         }
     }
 
-    /// Whether a sample on demand is taken now: not this soon after the last
-    /// one. That one stays on screen then, but a tick still on a slower
-    /// background grid comes in to `period` all the same, so a window back
-    /// right after a background tick does not wait out a background cadence.
+    /// 是否立即按需采样：距上一次采样尚不足此时间隔时不采。那样的话，那一次
+    /// 采样会留在屏幕上，但仍在较慢的后台网格上的那个节拍仍会按时以 `period`
+    /// 到来，因此窗口在后台节拍后立即恢复显示时，不必等完整个后台节奏。
     fn demand(&mut self, now: Instant, period: Duration) -> bool {
         if now.saturating_duration_since(self.last_sample) >= MIN_SAMPLE_GAP {
             return true;
@@ -461,17 +454,16 @@ impl Schedule {
         false
     }
 
-    /// A sample on demand came too soon and is owed: the next one comes once
-    /// the minimum gap is over, not a (paused, say) cadence later.
+    /// 一次按需采样来得太早，被亏欠：下一次在最短间隔结束后来，而不是等一个
+    /// （比如暂停时的）节奏后才来。
     fn owe(&mut self) {
         self.next_tick = self.next_tick.min(self.last_sample + MIN_SAMPLE_GAP);
     }
 
-    /// Records a sample taken now at the cadence `period`. Returns how old the
-    /// results the service clients requested at the last sample may be by
-    /// now: up to that sample's cadence, which on coming back is the slower
-    /// background one. Judged by the shown cadence alone, the first frame
-    /// back dropped them (no network column, no disk readings).
+    /// 记录当前按 `period` 节奏采到的一个样本。返回自上次采样时服务客户端请求
+    /// 的结果到现在可能有多旧：最多为该次采样的节奏时长，恢复显示时即为较慢的
+    /// 那个后台节奏。若只按显示状态的节奏判断，恢复后的第一帧会丢弃它们
+    /// （没有网络列、没有磁盘读数）。
     fn taken(&mut self, now: Instant, forced: bool, period: Duration) -> Duration {
         let stale_after = period.max(self.last_period);
         if self.first_sample {
@@ -481,16 +473,15 @@ impl Schedule {
         self.last_sample = now;
         self.last_period = period;
         if forced {
-            // A sample on demand (the window coming back, say) pulls in a tick
-            // still on the slower background grid.
+            // 按需采样（比如窗口恢复显示）会把仍在较慢后台网格上的节拍提前拉入。
             self.next_tick = self.next_tick.min(now + period);
         }
         stale_after
     }
 }
 
-/// How often to sample: the chosen interval while shown, the background ones
-/// while minimized or in the tray, and no faster than every 5 s while paused.
+/// 采样频率：窗口显示时为选定间隔，最小化或在托盘中时为后台间隔，暂停时不
+/// 快于每 5 秒一次。
 #[cfg(any(windows, test))]
 fn cadence(
     state: WindowState,
@@ -508,8 +499,8 @@ fn cadence(
 }
 
 impl Sampler {
-    /// Fixtures supply snapshots in the frontend and need no native collectors
-    /// or privileged-service clients. Controls on this handle are discarded.
+    /// 测试夹具在前端直接提供快照，不需要原生采集器或特权服务客户端。该句柄
+    /// 上的控制命令会被丢弃。
     pub fn inactive() -> Self {
         let (tx, _rx) = mpsc::channel();
         Self { tx }
@@ -520,10 +511,9 @@ impl Sampler {
         Self { tx }
     }
 
-    /// Starts the sampling thread. The collector is built there, so its setup
-    /// (PDH queries, adapter enumeration, a priming sample) overlaps the
-    /// native window startup instead of delaying it.
-    /// Every sample also queues process rules and goes into the history.
+    /// 启动采样线程。采集器在该线程中构建，因此其准备工作（PDH 查询、适配器
+    /// 枚举、一次预热采样）与原生窗口启动并行进行，而不是拖慢它。
+    /// 每个样本还会排入进程规则队列并写入历史记录。
     #[cfg(windows)]
     pub fn spawn(
         make_collector: impl FnOnce() -> Collector + Send + 'static,
@@ -556,13 +546,13 @@ impl Sampler {
                 let mut standby = false;
                 let mut schedule = Schedule::new(Instant::now(), interval);
                 let mut last_cache_sweep = Instant::now();
-                // Both immediately sampled and deferred actions need an
-                // accepted post-action process query before their refresh ends.
+                // 立即采样和延迟处理的操作都需要一次被接受的操作后进程查询，
+                // 它们的刷新才算结束。
                 let mut owed = None;
 
                 loop {
-                    // Stay responsive to shutdown and storage barriers without
-                    // waking for expired ticks while the display is off.
+                    // 对关闭和存储屏障保持响应，但在显示器关闭时不为过期节拍
+                    // 唤醒。
                     let received = if standby {
                         rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
                     } else {
@@ -697,7 +687,7 @@ impl Sampler {
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
 
-                    // The cadence of what the window is doing now.
+                    // 当前窗口状态对应的节奏。
                     let period = cadence(state, paused, interval, minimized, tray);
                     let now = Instant::now();
                     if !forced {
@@ -729,7 +719,7 @@ impl Sampler {
                     collector.set_background(state != WindowState::Shown);
                     let tick_started = Instant::now();
                     let mut builder = collector.sample_unsealed();
-                    // A slow provider can finish after an entire sleep/wake cycle.
+                    // 缓慢的提供方可能在整个睡眠/唤醒周期之后才完成。
                     if !epoch.current() {
                         continue;
                     }
@@ -810,15 +800,15 @@ impl Sampler {
                             ..Default::default()
                         });
                     }
-                    // Covers collection, enrichment, and history/watch writes.
-                    // QPC can also jump across standby/resume; rate-limited.
+                    // 涵盖采集、信息补全以及历史/观察写入。
+                    // QPC 也可能在待机/唤醒之间跳变；做了频率限制。
                     if tick_started.elapsed() >= Duration::from_secs(5) {
                         argus_core::diagnostics::warn(
                             "sampler slow tick",
                             "sample exceeded 5000 ms",
                         );
                     }
-                    // A paused view stays as it is, except right after an action.
+                    // 已暂停的视图保持原样，只有操作刚结束后例外。
                     let send =
                         publish_refresh(&mut owed, collector.process_sample_started()) || !paused;
                     publish_sample(&mut subscriber, snapshot, send, |starting| {
@@ -836,7 +826,7 @@ impl Sampler {
     pub fn shutdown(&self) {
         let (tx, rx) = mpsc::channel();
         if self.tx.send(Control::Shutdown(tx)).is_ok() {
-            // A storage driver can keep the worker inside a query indefinitely.
+            // 存储驱动程序可能让工作线程无限期地停留在一个查询中。
             let _ = rx.recv_timeout(Duration::from_secs(2));
         }
     }
@@ -852,7 +842,7 @@ pub enum ClearHistoryError {
     Io(io::Error),
 }
 
-/// Coordinates history and observation storage pauses and cleanup against the sampler thread.
+/// 协调历史与观察存储的暂停和清理，使之与采样线程配合。
 pub struct StorageController;
 
 impl StorageController {
@@ -886,7 +876,7 @@ impl StorageController {
         match rx.recv_timeout(Duration::from_secs(30)) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // FIFO order restores recording even if the stalled sampler handles the pause later.
+                // FIFO 顺序保证：即使停滞的采样器之后才处理暂停，也会恢复录制。
                 Self::resume_history(
                     sampler,
                     dir,
@@ -1018,8 +1008,8 @@ mod tests {
         let before = Instant::now();
         let requested = before + Duration::from_millis(250);
         let mut pending = Some(requested);
-        // No result, a reused snapshot, and a newly delivered query that began
-        // before the action all leave the paused view waiting for the new state.
+        // 没有结果、复用的快照、以及在操作前开始的新送达查询，都会让已暂停的
+        // 视图继续等待新状态。
         for observed in [
             None,
             Some(before),
@@ -1113,19 +1103,19 @@ mod tests {
         assert_eq!(pick(WindowState::Shown, false), ms(500));
         assert_eq!(pick(WindowState::Minimized, false), s(10));
         assert_eq!(pick(WindowState::Hidden, false), s(30));
-        // Paused: history and rules every 5 s, or the interval if longer.
+        // 暂停：历史与规则每 5 秒一次，若选定间隔更长则取更长者。
         assert_eq!(pick(WindowState::Shown, true), s(5));
         assert_eq!(cadence(WindowState::Shown, true, s(10), s(5), s(5)), s(10));
-        // Out of sight, the background cadences apply even while paused.
+        // 不在视野中时，即使已暂停也应用后台节奏。
         assert_eq!(pick(WindowState::Minimized, true), s(10));
     }
 
     #[cfg(windows)]
     #[test]
     fn every_cadence_keeps_the_sensor_service_lease() {
-        // The service keeps counter baselines (CPU power, effective clocks)
-        // across requests up to this far apart; a longer cadence would lose
-        // them in the tray or minimized and on the first frames back.
+        // 服务端会在相距不超过此值的请求之间保留计数器基线（CPU 功耗、有效
+        // 时钟频率）；若节奏更长，托盘或最小化状态下以及恢复后的前几帧会丢失
+        // 这些基线。
         let longest = crate::settings::BACKGROUND_INTERVALS
             .iter()
             .map(|ms| Duration::from_millis(*ms))
@@ -1141,15 +1131,15 @@ mod tests {
         let (s, ms) = (Duration::from_secs, Duration::from_millis);
         let t0 = Instant::now();
         let mut schedule = Schedule::new(t0, s(1));
-        // Minimized: a tick at 1 s puts the next one 10 s later.
+        // 最小化：1 秒时的节拍把下一个节拍排在 10 秒后。
         schedule.tick(t0 + s(1), s(10));
         schedule.taken(t0 + s(1), false, s(10));
         assert_eq!(schedule.next_tick, t0 + s(11));
-        // Restored 100 ms later: too soon for a sample of its own, but the
-        // next one comes a shown interval after the last, not 10 s.
+        // 100 毫秒后恢复显示：太近，不足以单独采样，但下一个节拍在最后一次
+        // 采样之后一个显示间隔到来，而非 10 秒后。
         assert!(!schedule.demand(t0 + s(1) + ms(100), s(1)));
         assert_eq!(schedule.next_tick, t0 + s(2));
-        // Restored later: sampled at once, and on the shown grid from there.
+        // 更晚恢复：立即采样，之后就在显示状态的网格上。
         let mut schedule = Schedule::new(t0, s(1));
         schedule.tick(t0 + s(1), s(10));
         schedule.taken(t0 + s(1), false, s(10));
@@ -1162,13 +1152,13 @@ mod tests {
     fn a_refresh_too_soon_after_a_paused_sample_comes_once_the_gap_is_over() {
         let (s, ms) = (Duration::from_secs, Duration::from_millis);
         let t0 = Instant::now();
-        // Paused: samples every 5 s, the last one at 5 s.
+        // 暂停：每 5 秒采样一次，最后一次在第 5 秒。
         let mut schedule = Schedule::new(t0, s(5));
         schedule.tick(t0 + s(5), s(5));
         schedule.taken(t0 + s(5), false, s(5));
         assert_eq!(schedule.next_tick, t0 + s(10));
-        // An action asks for a refresh 100 ms later: too soon, so it is owed
-        // and comes at the end of the gap rather than 5 s on.
+        // 一次操作在 100 毫秒后要求刷新：太近，因此被亏欠，会在间隔结束时
+        // 到来，而非 5 秒后。
         assert!(!schedule.demand(t0 + s(5) + ms(100), s(5)));
         schedule.owe();
         assert_eq!(schedule.next_tick, t0 + s(5) + MIN_SAMPLE_GAP);
@@ -1180,18 +1170,17 @@ mod tests {
         let s = Duration::from_secs;
         let t0 = Instant::now();
         let mut schedule = Schedule::new(t0, s(1));
-        // In the tray at 10 s.
+        // 在托盘中以 10 秒节奏。
         schedule.tick(t0 + s(1), s(10));
         assert_eq!(schedule.taken(t0 + s(1), false, s(10)), s(10));
-        // Shown 6 s later: the service results requested at that tick are
-        // 6 s old, more than two shown intervals plus a client's 2 s timeout,
-        // but within the background cadence they were requested at.
+        // 6 秒后显示：该节拍时请求的服务结果已有 6 秒旧，超过两个显示间隔
+        // 再加客户端的 2 秒超时，但仍在请求时所用的后台节奏之内。
         assert!(schedule.demand(t0 + s(7), s(1)));
         assert_eq!(schedule.taken(t0 + s(7), true, s(1)), s(10));
-        // From then on, the shown cadence alone.
+        // 从此时起，只用显示状态的节奏。
         schedule.tick(t0 + s(8), s(1));
         assert_eq!(schedule.taken(t0 + s(8), false, s(1)), s(1));
-        // A longer interval chosen meanwhile counts from the sample before.
+        // 期间选定的更长间隔从上一个样本起重新计数。
         schedule.restart(s(5));
         assert_eq!(schedule.next_tick, t0 + s(13));
         assert_eq!(schedule.taken(t0 + s(13), false, s(5)), s(5));
@@ -1208,8 +1197,8 @@ mod tests {
         ] {
             let mut schedule = Schedule::new(t0, s(1));
             assert_eq!(schedule.wait(t0), MIN_SAMPLE_GAP);
-            // Subscribe, saved interval, background intervals and pause may all
-            // arrive before the first snapshot; none may defer it to 1–30 s.
+            // 订阅、已保存间隔、后台间隔和暂停都可能在第一个快照之前到达；
+            // 但任何一个都不得把它推迟到 1–30 秒。
             assert!(!schedule.demand(t0 + ms(10), s(1)));
             schedule.owe();
             schedule.restart(cadence(state, false, s(10), s(30), s(30)));
@@ -1234,8 +1223,7 @@ mod tests {
                 }
                 schedule.taken(first, forced, period);
                 assert_eq!(schedule.next_tick, first + period);
-                // Once a snapshot exists, normal interval changes and refresh
-                // coalescing still count from that snapshot.
+                // 一旦已有快照，常规的间隔变更和刷新合并仍从该快照起计数。
                 schedule.restart(s(10));
                 assert_eq!(schedule.next_tick, first + s(10));
                 assert!(!schedule.demand(first, s(1)));
@@ -1285,7 +1273,7 @@ mod tests {
         let mut slot = WatchSlot::default();
         slot.set_active_dir(old_dir.clone());
         slot.pause();
-        // While paused for migration, a late queued Watch command cannot touch old_dir.
+        // 因迁移而暂停期间，迟到的已入队 Watch 命令不能触碰 old_dir。
         assert!(matches!(
             slot.action(old_dir.clone(), start_action.clone()),
             Err(WatchError::Storage)
@@ -1293,14 +1281,14 @@ mod tests {
         assert!(!old_dir.join(FILE_NAME).exists());
 
         slot.resume(new_dir.clone(), true);
-        // After resuming on new_dir, a stale command targeting old_dir is rejected.
+        // 在 new_dir 上恢复后，指向 old_dir 的过期命令会被拒绝。
         assert!(matches!(
             slot.action(old_dir.clone(), start_action.clone()),
             Err(WatchError::Storage)
         ));
         assert!(!old_dir.join(FILE_NAME).exists());
 
-        // Commands targeting the current active directory succeed.
+        // 指向当前活跃目录的命令可以成功。
         assert!(
             slot.action(new_dir.clone(), start_action)
                 .unwrap()

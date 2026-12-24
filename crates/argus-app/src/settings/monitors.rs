@@ -8,7 +8,7 @@ use argus_core::monitors::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Kept in the order given, each entry at most once.
+/// 按给定顺序保留，每个条目至多出现一次。
 fn distinct<T: PartialEq>(items: Vec<T>) -> Vec<T> {
     let mut kept = Vec::with_capacity(items.len());
     for item in items {
@@ -19,7 +19,7 @@ fn distinct<T: PartialEq>(items: Vec<T>) -> Vec<T> {
     kept
 }
 
-/// Partial update to [`DesktopMonitor`].
+/// 对 [`DesktopMonitor`] 的部分更新。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DesktopMonitorPatch {
@@ -130,7 +130,7 @@ impl DesktopMonitorPatch {
     }
 }
 
-/// Partial update to [`TaskbarMonitor`].
+/// 对 [`TaskbarMonitor`] 的部分更新。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskbarMonitorPatch {
@@ -138,10 +138,9 @@ pub struct TaskbarMonitorPatch {
     pub metrics: Option<Vec<Reading>>,
     pub order: Option<Vec<Metric>>,
     pub place: Option<TaskbarPlace>,
-    /// The offset beside the tray, pixels at 100 % scale, the other side's
-    /// kept.
+    /// 托盘旁的偏移，按 100% 缩放的像素计，另一侧保持不变。
     pub tray_offset: Option<u16>,
-    /// The offset at the taskbar's start, the other side's kept.
+    /// 任务栏起始处的偏移，另一侧保持不变。
     pub start_offset: Option<u16>,
     pub style: Option<TaskbarStyle>,
     pub size: Option<TaskbarSize>,
@@ -153,24 +152,23 @@ pub struct TaskbarMonitorPatch {
     pub opacity: Option<u8>,
     pub display: Option<String>,
     pub format: Option<ValueFormat>,
-    /// Every reading's own name, in place of those saved.
+    /// 每个读数自己的名字，整体替换已保存的名字。
     pub names: Option<BTreeMap<String, String>>,
-    /// Readings' own names changed one by one over those saved, by reading:
-    /// a name, or none for the usual one. A change that failed to save is
-    /// then not saved with the next.
+    /// 读数名字逐个修改，叠加在已保存的名字之上，按读数区分：一个名字，或
+    /// None 表示恢复默认。此前保存失败的改动不会随下一次一起保存。
     pub rename: Option<BTreeMap<String, Option<String>>>,
-    /// Every pair of rates shown the other way up, in place of those saved.
+    /// 每一对比率的显示方向整体取反，替换已保存的设置。
     pub swapped: Option<BTreeSet<String>>,
-    /// Pairs of rates turned the other way up (true) or back, one by one
-    /// over those saved, as `rename` changes names.
+    /// 比率对逐个翻转方向（true）或翻回（false），叠加在已保存的设置之上，
+    /// 正如 `rename` 叠加名字修改。
     pub swap: Option<BTreeMap<String, bool>>,
-    /// The family to set the text in; empty for the default.
+    /// 设置文本所用的字体族；空字符串表示默认。
     pub font: Option<String>,
     pub font_weight: Option<u16>,
 }
 
 impl TaskbarMonitorPatch {
-    /// Sets `side`'s offset alone.
+    /// 只设置 `side` 一侧的偏移。
     pub fn offset(side: TaskbarPlace, offset: u16) -> Self {
         match side {
             TaskbarPlace::Tray => Self {
@@ -246,7 +244,7 @@ impl TaskbarMonitorPatch {
         }
         if newer.names.is_some() {
             self.names = newer.names;
-            // In place of the names changed one by one before.
+            // 取代此前逐个修改的名字。
             self.rename = None;
         }
         if let Some(rename) = newer.rename {
@@ -358,8 +356,8 @@ impl TaskbarMonitorPatch {
     }
 }
 
-/// Changes to the limits: those of a metric (`Metric::name`) set, or put
-/// back to the built-in ones (none); `reset` first puts back all of them.
+/// 对阈值的修改：设置某个指标（`Metric::name`）的阈值，或恢复内置默认值
+/// （None）；`reset` 先把全部阈值恢复为默认。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ThresholdsPatch {
@@ -368,7 +366,7 @@ pub struct ThresholdsPatch {
 }
 
 impl ThresholdsPatch {
-    /// Only metrics with limits, and limits that can be used as given.
+    /// 只包含设有阈值的指标，且给定的阈值可直接使用。
     pub fn valid(&self) -> bool {
         self.limits
             .keys()
@@ -382,7 +380,7 @@ impl ThresholdsPatch {
 
     pub fn merge(&mut self, newer: Self) {
         if newer.reset {
-            // Putting all back makes the changes before it moot.
+            // 全部恢复默认使此前的修改全部作废。
             *self = newer;
         } else {
             self.limits.extend(newer.limits);

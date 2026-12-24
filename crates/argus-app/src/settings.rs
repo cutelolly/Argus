@@ -1,13 +1,11 @@
-//! User settings that the native side needs before the UI loads (language,
-//! theme, hotkey, close behavior, autostart, process rules, history recording,
-//! updates and what a new version shows first, onboarding), persisted as JSON
-//! in the app config dir.
+//! 原生端在 UI 加载前就需要的用户设置（语言、主题、热键、关闭行为、开机
+//! 自启、进程规则、历史记录、更新，以及新版本首次启动的引导展示），以 JSON
+//! 持久化在应用配置目录。
 //!
-//! A save writes only what differs from the defaults (`saved`): a setting
-//! never changed follows the default of whichever version reads it, so a
-//! changed default needs no migration. Files earlier versions wrote in full
-//! shrink to that with their next save, and every version saves on its first
-//! start (`seen_version`).
+//! 保存时只写入与默认值不同的内容（`saved`）：从未改动过的设置跟随读取它的
+//! 那个版本的默认值，因此默认值变更时无需迁移。早期版本完整写出的文件会在
+//! 下一次保存时收缩为这种稀疏形式；每个版本在首次启动时都会保存
+//! （`seen_version`）。
 
 mod closing;
 mod graphics;
@@ -30,13 +28,12 @@ use store::saved;
 pub use store::{HistoryLeftBehind, SettingsStore, SettingsView, Unsaved};
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Escape";
-/// The cadences on offer while minimized or in the tray, ms (Settings and the
-/// onboarding offer the same list).
+/// 最小化或在托盘中时提供的采样节奏，毫秒（设置页与引导页提供同一份列表）。
 pub const BACKGROUND_INTERVALS: [u64; 6] = [500, 1000, 2000, 5000, 10_000, 30_000];
 pub const DEFAULT_BACKGROUND_INTERVAL: u64 = 5000;
 
-/// The UI language: a locale, or the Windows display language. Stored as the
-/// tag; one this version does not know (from a newer Argus) reads as `System`.
+/// UI 语言：某个语言区域，或 Windows 显示语言。以语言标签存储；本版本不认识
+/// 的（来自更新版 Argus）按 `System` 读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Language {
@@ -69,9 +66,8 @@ impl From<Language> for String {
     }
 }
 
-/// The color theme: light, dark, the warm eye-comfort palette, or the Windows
-/// app mode. Stored as its name; one this version does not know reads as
-/// `System`.
+/// 颜色主题：浅色、深色、暖色护眼配色，或 Windows 应用模式。以名字存储；本
+/// 版本不认识的名字按 `System` 读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Theme {
@@ -105,10 +101,9 @@ impl From<Theme> for String {
     }
 }
 
-/// What the tray icon shows: the app's icon, or the CPU load live as the
-/// recent samples (`Load`), as the share of a hundred dots, as a figure, or
-/// as a runner whose pace follows the load. Stored as its name; one this
-/// version does not know reads as the default.
+/// 托盘图标显示什么：应用图标、按近期采样实时显示的 CPU 负载（`Load`）、
+/// 百分点阵、数字，或步频随负载变化的小人。以名字存储；本版本不认识的名字
+/// 按默认值读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum TrayIcon {
@@ -146,15 +141,14 @@ impl From<TrayIcon> for String {
     }
 }
 
-/// What a right click on the tray icon opens. Stored as its name; one this
-/// version does not know reads as the default.
+/// 右键点击托盘图标打开什么。以名字存储；本版本不认识的名字按默认值读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum TrayMenu {
-    /// The quick panel: readings, the busiest processes and common actions.
+    /// 快速面板：实时读数、最繁忙的进程和常用操作。
     #[default]
     Panel,
-    /// The system menu with the common actions only.
+    /// 系统菜单，只含常用操作。
     Menu,
 }
 
@@ -177,12 +171,11 @@ impl From<TrayMenu> for String {
     }
 }
 
-/// A change to the tray's settings (`commands::set_tray`): each one given
-/// changes.
+/// 对托盘设置的修改（`commands::set_tray`）：每项给出的就是改动内容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayPatch {
-    /// Whether the icon shows (`Settings::tray_visible`).
+    /// 是否显示图标（`Settings::tray_visible`）。
     pub visible: Option<bool>,
     pub icon: Option<TrayIcon>,
     pub card: Option<bool>,
@@ -198,60 +191,56 @@ pub use argus_core::monitors::{
     taskbar_name, taskbar_names, taskbar_swapped,
 };
 
-/// Which releases count as updates.
+/// 哪些发布算更新。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateChannel {
     #[default]
     Stable,
-    /// Prereleases as well as stable releases.
+    /// 预发布版与稳定版一起算。
     Beta,
 }
 
-/// How update requests reach GitHub.
+/// 更新请求如何到达 GitHub。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateRoute {
-    /// GitHub first, then the proxies.
+    /// 先直连 GitHub，再走代理。
     #[default]
     Auto,
     Direct,
-    /// Only the chosen proxy.
+    /// 只走选定的代理。
     Proxy,
 }
 
-/// Groups of settings in it (the monitors, what history records) are saved
-/// without their defaults too: their structs read a missing field as its
-/// default (`#[serde(default)]`).
+/// 其中的设置分组（各监视器、历史记录内容）也按稀疏形式保存：它们的结构把
+/// 缺失字段读作默认值（`#[serde(default)]`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub language: Language,
     pub theme: Theme,
-    /// The onboarding version last completed or skipped; 0 before the first.
-    /// The UI owns the numbering (`onboardingVersion` in resources/desktop.json).
+    /// 最近完成或跳过的引导版本号；首次之前为 0。编号由 UI 决定
+    /// （resources/desktop.json 中的 `onboardingVersion`）。
     pub onboarding: u32,
-    /// The version whose first start has been dealt with: its changes shown
-    /// or announced, or nothing to show (a fresh install). Empty until a
-    /// version that records it has run.
+    /// 首次启动已处理过的版本：其变更已展示或已播报，或没有可展示的（全新
+    /// 安装）。在记录它的某个版本运行之前为空。
     pub seen_version: String,
-    /// Closing the window keeps Argus running in the tray.
+    /// 关闭窗口时让 Argus 继续在托盘中运行。
     pub close_to_tray: bool,
-    /// Whether the tray icon shows. Off, Argus still runs in the
-    /// background; its hover card, quick panel, menu and Windows
-    /// notifications go with the icon.
+    /// 是否显示托盘图标。关闭时 Argus 仍在后台运行；其悬停卡片、快速面板、
+    /// 菜单和 Windows 通知都随图标一起消失。
     pub tray_visible: bool,
-    /// What the tray icon shows.
+    /// 托盘图标显示什么。
     pub tray_icon: TrayIcon,
-    /// Hovering the tray icon shows a card of live readings; off, the
-    /// system tooltip shows them.
+    /// 悬停托盘图标时显示实时读数卡片；关闭时由系统提示气泡显示。
     pub tray_card: bool,
-    /// What a right click on the tray icon opens.
+    /// 右键点击托盘图标打开什么。
     pub tray_menu: TrayMenu,
-    /// How often to sample while the window is minimized, ms; one of
-    /// `BACKGROUND_INTERVALS`.
+    /// 窗口最小化时的采样频率，毫秒；取值之一为
+    /// `BACKGROUND_INTERVALS`。
     pub minimized_interval: u64,
-    /// How often to sample while Argus is in the tray, ms.
+    /// Argus 在托盘中时的采样频率，毫秒。
     pub tray_interval: u64,
     #[serde(deserialize_with = "lenient_monitor")]
     pub desktop_monitor: DesktopMonitor,
@@ -260,19 +249,18 @@ pub struct Settings {
         serialize_with = "write_taskbar_monitor"
     )]
     pub taskbar_monitor: TaskbarMonitor,
-    /// When the readings of the monitors and the tray icon count as high or
-    /// critical; only the limits changed from the built-in ones.
+    /// 监视器与托盘图标的读数何时算作偏高或危急；只保存与内置值不同的阈值。
     #[serde(deserialize_with = "lenient_monitor")]
     pub thresholds: Thresholds,
-    /// Global shortcut that shows/hides the window, e.g. `Ctrl+Alt+Escape`
-    /// (see hotkey.rs); empty disables it.
+    /// 显示/隐藏窗口的全局快捷键，例如 `Ctrl+Alt+Escape`（见 hotkey.rs）；
+    /// 为空则禁用。
     #[serde(deserialize_with = "lenient_hotkey")]
     pub hotkey: String,
-    /// Whether `hotkey` is registered; turning it off keeps the combination.
+    /// 是否注册 `hotkey`；关闭注册时保留该组合键。
     pub hotkey_enabled: bool,
-    /// Priority and efficiency mode rules, applied as programs start.
+    /// 优先级与效率模式规则，在程序启动时应用。
     pub rules: Vec<ProcessRule>,
-    /// Record history for the history page.
+    /// 为历史页记录历史。
     pub history: bool,
     pub history_keep_days: Option<u32>,
     pub history_keep_bytes: Option<u64>,
@@ -282,29 +270,27 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_monitor")]
     pub history_record: RecordGroups,
     pub history_processes: u32,
-    /// Opt-in CPU sensors; an explicit enable action prepares PawnIO if needed.
+    /// 自愿启用的 CPU 传感器；需一次显式启用操作来准备 PawnIO（如需要）。
     pub kernel_sensors: bool,
-    /// A reminder only. Never authorizes setup, replacement or sampling.
+    /// 仅作提醒。绝不代表已授权安装、替换或采样。
     pub sensor_setup_pending: bool,
-    /// Answer AI clients' read-only questions (`argus --mcp`) over the
-    /// user's local pipe; off, the pipe does not exist.
+    /// 通过用户本地管道回答 AI 客户端的只读问题（`argus --mcp`）；
+    /// 关闭时管道不存在。
     pub ai_access: bool,
-    /// Check for updates in the background.
+    /// 在后台检查更新。
     pub update_check: bool,
-    /// Say in a Windows notification that an update waits while the window
-    /// is not the one in use; off, only the window says it once shown.
+    /// 窗口不在前台时通过 Windows 通知告知有更新；关闭时仅在窗口显示后告知
+    /// 一次。
     pub update_notify: bool,
     pub update_channel: UpdateChannel,
     pub update_route: UpdateRoute,
-    /// GitHub proxy prefix, e.g. `https://gh-proxy.com/`.
+    /// GitHub 代理前缀，例如 `https://gh-proxy.com/`。
     pub update_proxy: String,
-    /// Show what a new version changed on its first start; off, a notice
-    /// says it was updated instead.
+    /// 新版本首次启动时展示其变更；关闭时改为只弹出"已更新"提示。
     pub whats_new: bool,
-    /// Draw the interface with the graphics card; off, the system's software
-    /// rasterizer draws it on the processor.
+    /// 用显卡绘制界面；关闭时由系统软件光栅化器在处理器上绘制。
     pub hardware_acceleration: bool,
-    /// Which graphics card draws the interface while `hardware_acceleration` is on.
+    /// `hardware_acceleration` 开启时由哪块显卡绘制界面。
     #[serde(deserialize_with = "lenient_monitor")]
     pub graphics_adapter: GraphicsAdapter,
 }
@@ -355,7 +341,7 @@ fn read_taskbar_monitor<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<TaskbarMonitor, D::Error> {
     let mut raw = serde_json::Value::deserialize(d)?;
-    // Earlier versions kept this choice even while another style was selected.
+    // 早期版本在选中其他样式时仍保留这个选择。
     if raw.get("valueColorMode").is_none() && raw["colored"].as_bool() == Some(true) {
         raw["valueColorMode"] = "colored".into();
     }
@@ -371,7 +357,7 @@ fn write_taskbar_monitor<S: serde::Serializer>(
     raw.serialize(serializer)
 }
 
-/// A missing limit is unchanged. An explicit JSON null clears that limit.
+/// 缺失的阈值保持不变。显式的 JSON null 表示清除该阈值。
 fn nullable_limit<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Option<Option<T>>, D::Error> {
@@ -474,9 +460,8 @@ impl Settings {
         }
     }
 
-    /// Brings settings saved by an older version up to date, in memory; they
-    /// are written back with the next change. It runs with every load, so it
-    /// only puts right what no version saves on purpose.
+    /// 把旧版本保存的设置在内存中就地更新；它们会随下一次改动写回。它每次
+    /// 加载都运行，因此只纠正没有任何版本会有意保存的内容。
     pub(super) fn migrate(&mut self) {
         if !matches!(self.history_processes, 0 | 20 | 40) {
             self.history_processes = 20;
@@ -487,7 +472,7 @@ impl Settings {
         if self.hotkey.trim().is_empty() {
             self.hotkey = DEFAULT_HOTKEY.into();
         }
-        // A hand edit to an interval on offer nowhere.
+        // 手工改了一个任何列表里都不提供的间隔。
         for ms in [&mut self.minimized_interval, &mut self.tray_interval] {
             if !BACKGROUND_INTERVALS.contains(ms) {
                 *ms = DEFAULT_BACKGROUND_INTERVAL;
@@ -515,12 +500,11 @@ impl Settings {
         if !TASKBAR_FONT_WEIGHTS.contains(&self.taskbar_monitor.font_weight) {
             self.taskbar_monitor.font_weight = 0;
         }
-        // A hand edit to a limit: values that cannot be used, holds on offer
-        // nowhere.
+        // 手工改了阈值：无法使用的值、任何列表里都不提供的取值。
         self.thresholds = std::mem::take(&mut self.thresholds).sanitized();
     }
 
-    /// The sampler's cadences while minimized and while in the tray.
+    /// 采样器在最小化与在托盘中的节奏。
     pub fn background_intervals(&self) -> crate::sampler::Control {
         crate::sampler::Control::SetBackgroundIntervals {
             minimized: Duration::from_millis(self.minimized_interval),
@@ -529,8 +513,8 @@ impl Settings {
     }
 }
 
-/// A hotkey that is not text (a hand edit) reads as the default instead of
-/// sending every other setting back to its default too.
+/// 不是文本的热键（手工改坏的）按默认值读取，而不是让其他所有设置也一并
+/// 回到默认值。
 fn lenient_hotkey<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(hotkey) => hotkey,
@@ -562,7 +546,7 @@ mod tests {
         let store = Arc::new(SettingsStore::load(directory.join("settings.json")));
         let (entered, has_entered) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();
-        // Stands for the time the file takes to reach the disk.
+        // 代表文件落盘所花的时间。
         let saver = std::thread::spawn({
             let store = store.clone();
             move || {
@@ -580,7 +564,7 @@ mod tests {
             let store = store.clone();
             move || read.send(store.get().onboarding).unwrap()
         });
-        // What was saved last, at once: the change shows when it is on disk.
+        // 立即读到上次保存的内容：改动只有落盘后才会出现。
         assert_eq!(seen.recv_timeout(Duration::from_secs(5)), Ok(0));
 
         release.send(()).unwrap();
@@ -611,7 +595,7 @@ mod tests {
             change.join().unwrap();
         }
         assert_eq!(store.get().onboarding, 8);
-        // What was only changed in memory reaches the file with the next save.
+        // 只在内存中改动的内容随下一次保存写入文件。
         store.update(|settings| settings.whats_new = false).unwrap();
         assert_eq!(SettingsStore::load(path).get().onboarding, 8);
         std::fs::remove_dir_all(directory).unwrap();
@@ -639,7 +623,7 @@ mod tests {
 
     #[test]
     fn tray_choices_round_trip_and_unknown_names_read_as_defaults() {
-        // Settings saved before the tray choices existed.
+        // 托盘选项存在之前保存的设置。
         let settings: Settings = serde_json::from_str(r#"{"closeToTray": false}"#).unwrap();
         assert!(settings.tray_visible);
         assert_eq!(settings.tray_icon, TrayIcon::Logo);
@@ -652,7 +636,7 @@ mod tests {
         let read: Settings =
             serde_json::from_str(&serde_json::to_string(&hidden).unwrap()).unwrap();
         assert!(!read.tray_visible);
-        // Names from a newer version keep the other settings.
+        // 来自更新版本的名字保留其余设置。
         let settings: Settings = serde_json::from_str(
             r#"{"trayIcon": "sparkline", "trayMenu": "wheel", "closeToTray": false}"#,
         )
@@ -799,13 +783,12 @@ mod tests {
 
     #[test]
     fn monitors_start_off_and_keep_what_they_know() {
-        // Settings saved before the monitors existed.
+        // 各监视器存在之前保存的设置。
         let old: Settings = serde_json::from_str(r#"{"closeToTray": false}"#).unwrap();
         assert_eq!(old.desktop_monitor, DesktopMonitor::default());
         assert_eq!(old.taskbar_monitor, TaskbarMonitor::default());
         assert!(!old.desktop_monitor.enabled && !old.taskbar_monitor.enabled);
-        // Unknown and repeated metrics drop out; an unknown place reads as
-        // the tray; the rest of the monitor stays.
+        // 未知与重复的指标会丢弃；未知位置按托盘读取；监视器的其余部分保留。
         let newer: Settings = serde_json::from_str(
             r#"{"desktopMonitor": {"enabled": true, "metrics": ["fps", "network", "cpu", "network"], "position": [-1200, 40]},
                 "taskbarMonitor": {"enabled": true, "metrics": [], "place": "middle"}}"#,
@@ -822,7 +805,7 @@ mod tests {
         assert!(newer.taskbar_monitor.metrics.is_empty());
         assert!(newer.desktop_monitor.order.is_empty() && newer.taskbar_monitor.order.is_empty());
         assert_eq!(newer.taskbar_monitor.place, TaskbarPlace::Tray);
-        // An arrangement keeps the metrics it knows, each once.
+        // 布局保留它认识的指标，每个至多一次。
         let arranged: Settings = serde_json::from_str(
             r#"{"taskbarMonitor": {"order": ["disk", "fps", "cpuPower", "disk", 3, "cpu"]}}"#,
         )
@@ -832,7 +815,7 @@ mod tests {
             [Metric::Disk, Metric::CpuPower, Metric::Cpu]
         );
         assert_eq!(newer.taskbar_monitor.style, TaskbarStyle::Labels);
-        // Settings without the later appearance fields show the defaults.
+        // 没有后期外观字段的设置显示默认值。
         assert_eq!(newer.taskbar_monitor.size, TaskbarSize::Medium);
         assert_eq!(newer.taskbar_monitor.rows, 2);
         assert_eq!(newer.taskbar_monitor.opacity, 100);
@@ -858,8 +841,8 @@ mod tests {
         let unknown: Settings =
             serde_json::from_str(r#"{"taskbarMonitor": {"style": "neon"}}"#).unwrap();
         assert_eq!(unknown.taskbar_monitor.style, TaskbarStyle::Labels);
-        // The desktop monitor's look: a panel of cards in a list unless
-        // saved otherwise; names it does not know read as those.
+        // 桌面监视器的外观：默认是一组列表式卡片的面板，除非另行保存；它不
+        // 认识的名字按这些默认值读取。
         assert_eq!(
             (
                 newer.desktop_monitor.layout,
@@ -889,7 +872,7 @@ mod tests {
             serde_json::to_value(&look.desktop_monitor).unwrap()["grouping"],
             "rules"
         );
-        // A monitor that does not read at all keeps the other settings.
+        // 完全读不出来的监视器保留其余设置。
         let mut edited: Settings = serde_json::from_str(
             r#"{"desktopMonitor": {"opacity": "half"}, "taskbarMonitor": 3, "closeToTray": false}"#,
         )
@@ -898,7 +881,7 @@ mod tests {
         assert_eq!(edited.desktop_monitor, DesktopMonitor::default());
         assert_eq!(edited.taskbar_monitor, TaskbarMonitor::default());
         assert!(!edited.close_to_tray);
-        // An opacity on offer nowhere reads as opaque, and rows clamp to 1..=2.
+        // 任何列表里都不提供的不透明度按不透明读取，行数钳制在 1..=2。
         let mut odd: Settings =
             serde_json::from_str(r#"{"desktopMonitor": {"opacity": 55, "locked": true}}"#).unwrap();
         odd.migrate();
@@ -914,7 +897,7 @@ mod tests {
             dim.migrate();
             assert_eq!(dim.taskbar_monitor.rows, expected);
         }
-        // Sparse saving keeps non-default taskbar appearance fields intact.
+        // 稀疏保存保持非默认的任务栏外观字段原样。
         let mut sparse = Settings::default();
         sparse.taskbar_monitor.size = TaskbarSize::Small;
         sparse.taskbar_monitor.rows = 1;
@@ -946,7 +929,7 @@ mod tests {
         assert!(usual.pointer("/taskbarMonitor/swapped").is_none());
         let restored: Settings = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
         assert_eq!(restored.taskbar_monitor, sparse.taskbar_monitor);
-        // Everything round-trips.
+        // 一切往返后保持一致。
         let saved = Settings {
             desktop_monitor: DesktopMonitor {
                 enabled: true,
@@ -1016,16 +999,16 @@ mod tests {
             Some("nic:Intel(R) Wi-Fi 6E AX211|WLAN")
         );
         assert_eq!(keyed.text(), "network@nic:Intel(R) Wi-Fi 6E AX211|WLAN");
-        // A key may hold the separator itself: only the first one counts.
+        // 键名本身可能包含分隔符：只有第一个分隔符有效。
         assert_eq!(
             Reading::parse("gpu@gpu:A@B").unwrap().device.as_deref(),
             Some("gpu:A@B")
         );
-        // The CPU and the rest read no device; an empty one is none.
+        // CPU 及其余指标读不出设备；空设备为 none。
         assert_eq!(Reading::parse("cpu@x"), Some(Reading::from(Metric::Cpu)));
         assert_eq!(Reading::parse("disk@"), Some(Reading::from(Metric::Disk)));
         assert_eq!(Reading::parse("fps@x"), None);
-        // Saved lists keep a device's readings apart from the default's.
+        // 已保存的列表把某设备的读数与默认读数分开保存。
         let saved: Settings = serde_json::from_str(
             r#"{"taskbarMonitor": {"metrics": ["disk", "disk@disk:sata|WD|4", "disk", "cpu@gpu:x", 7]}}"#,
         )
@@ -1050,7 +1033,7 @@ mod tests {
 
     #[test]
     fn background_intervals_default_to_5_s_and_drop_odd_values() {
-        // Settings from before these existed.
+        // 这些字段存在之前的设置。
         let mut old: Settings = serde_json::from_str(r#"{"closeToTray": true}"#).unwrap();
         old.migrate();
         assert_eq!((old.minimized_interval, old.tray_interval), (5000, 5000));
@@ -1077,7 +1060,7 @@ mod tests {
 
     #[test]
     fn update_notifications_are_on_until_turned_off() {
-        // Settings saved before the choice existed.
+        // 这个选项存在之前保存的设置。
         let old: Settings = serde_json::from_str(r#"{"updateCheck": true}"#).unwrap();
         assert!(old.update_notify);
         let saved: Settings = serde_json::from_str(r#"{"updateNotify": false}"#).unwrap();
@@ -1086,7 +1069,7 @@ mod tests {
 
     #[test]
     fn hardware_acceleration_is_on_until_turned_off() {
-        // Settings saved before the choice existed.
+        // 这个选项存在之前保存的设置。
         let old: Settings = serde_json::from_str(r#"{"closeToTray": true}"#).unwrap();
         assert!(old.hardware_acceleration);
         assert_eq!(old.graphics_adapter, super::GraphicsAdapter::Auto);
@@ -1123,7 +1106,7 @@ mod tests {
             super::GraphicsAdapter::Adapter(chosen.clone())
         );
 
-        // Hand-edited invalid values fall back to Auto without losing other settings.
+        // 手工改出的非法值回退到 Auto，且不丢失其他设置。
         std::fs::write(&path, br#"{"closeToTray":false,"graphicsAdapter":123}"#).unwrap();
         let lenient = SettingsStore::load(path).get();
         assert!(!lenient.close_to_tray);
@@ -1247,7 +1230,7 @@ mod tests {
         taskbar.apply(&mut tb_state);
         assert!(tb_state.enabled && tb_state.rows == 2);
         assert_eq!(tb_state.value_color_mode, ColorMode::Colored);
-        // Names replace those saved, cut as kept.
+        // 名字整体替换已保存的内容，首尾空白被裁剪。
         tb_state.names.insert("memory".into(), "RAM".into());
         TaskbarMonitorPatch {
             names: Some([("cpu".to_owned(), " 处理器 ".to_owned())].into()),
@@ -1258,7 +1241,7 @@ mod tests {
             tb_state.names,
             [("cpu".to_owned(), "处理器".to_owned())].into()
         );
-        // Swapped pairs replace those saved, single values left out.
+        // 方向取反的比率对整体替换已保存的内容，单个值则省略。
         tb_state.swapped.insert("disk".into());
         TaskbarMonitorPatch {
             swapped: Some(["network".to_owned(), "memory".to_owned()].into()),
@@ -1266,8 +1249,8 @@ mod tests {
         }
         .apply(&mut tb_state);
         assert_eq!(tb_state.swapped, ["network".to_owned()].into());
-        // Changed one by one: a reading renamed, another given back its
-        // usual name, a pair turned back and another the other way up.
+        // 逐个修改：一个读数改名，另一个恢复默认名，一对比率翻回、另一对
+        // 翻转方向。
         tb_state.names.insert("memory".into(), "RAM".into());
         let mut one_by_one = TaskbarMonitorPatch {
             rename: Some([("cpu".to_owned(), Some(" CPU ".to_owned()))].into()),
@@ -1285,7 +1268,7 @@ mod tests {
             [("cpu".to_owned(), "CPU".to_owned())].into()
         );
         assert_eq!(tb_state.swapped, ["disk".to_owned()].into());
-        // A font by its trimmed name; an empty one is the default again.
+        // 字体按裁剪后的名字设置；空字符串恢复默认。
         let font = |name: &str, state: &mut TaskbarMonitor| {
             TaskbarMonitorPatch {
                 font: Some(name.to_owned()),
@@ -1306,11 +1289,11 @@ mod tests {
         patch.merge(TaskbarMonitorPatch::offset(TaskbarPlace::Tray, 24));
         patch.apply(&mut state);
         assert_eq!((state.offsets.start, state.offsets.tray), (112, 24));
-        // One side changed keeps the other; past the most, the most.
+        // 只改一侧时另一侧保持；超过上限取上限。
         TaskbarMonitorPatch::offset(TaskbarPlace::Tray, u16::MAX).apply(&mut state);
         assert_eq!(state.offsets.start, 112);
         assert_eq!(state.offsets.of(TaskbarPlace::Tray), MAX_TASKBAR_OFFSET);
-        // Saved, only the side set shows; none set, nothing does.
+        // 保存时只出现被设置的那一侧；都未设置则不出现。
         let mut settings = Settings::default();
         settings.taskbar_monitor.offsets = TaskbarOffsets::default().with(TaskbarPlace::Tray, 24);
         let file: serde_json::Value = serde_json::from_slice(&saved(&settings).unwrap()).unwrap();
@@ -1321,7 +1304,7 @@ mod tests {
         settings.taskbar_monitor.offsets = TaskbarOffsets::default();
         let file: serde_json::Value = serde_json::from_slice(&saved(&settings).unwrap()).unwrap();
         assert!(file.get("taskbarMonitor").is_none());
-        // Offsets that do not read are none, the rest kept.
+        // 读不出来的偏移为 none，其余保留。
         let read: TaskbarMonitor =
             serde_json::from_str(r#"{"offsets": {"tray": -5}, "rows": 1}"#).unwrap();
         assert_eq!((read.offsets, read.rows), (TaskbarOffsets::default(), 1));
@@ -1357,7 +1340,7 @@ mod tests {
             },
         );
         patch.apply(&mut thresholds);
-        // The built-in limits are not kept as if set.
+        // 内置阈值不会被当作"已设置"而保留。
         assert_eq!(thresholds.0.keys().collect::<Vec<_>>(), ["cpuTemperature"]);
         assert_eq!(thresholds.limit(Metric::CpuTemperature), hot);
 
@@ -1406,7 +1389,7 @@ mod tests {
             r#"{"thresholds": {"cpu": {"high": 90, "hold": 6}, "gpu": {"high": "hot"}}}"#,
         )
         .unwrap();
-        // One limit that does not read drops the group, as with the monitors.
+        // 有一个阈值读不出来就丢弃整组，与监视器的处理一致。
         assert!(
             SettingsStore::load(path.clone())
                 .get()
@@ -1458,7 +1441,7 @@ mod tests {
     fn saves_keep_only_what_differs_from_the_defaults() {
         let dir = scratch();
         let path = dir.join("settings.json");
-        // A file an earlier version wrote in full, defaults and all.
+        // 早期版本完整写出的文件，连同默认值在内。
         std::fs::write(
             &path,
             serde_json::to_vec_pretty(&serde_json::json!({
@@ -1494,7 +1477,7 @@ mod tests {
                 "historyRecord": {"sensors": false},
             })
         );
-        // What was left out reads back as the defaults, inside groups too.
+        // 省略的字段读回时为默认值，分组内部同样如此。
         let again = SettingsStore::load(path).get();
         assert_eq!(
             serde_json::to_value(&again).unwrap(),
@@ -1508,7 +1491,7 @@ mod tests {
             TaskbarMonitor::default().metrics
         );
         assert!(!again.history_record.sensors && again.history_record.disks);
-        // Every group reads a missing field as its default.
+        // 每个分组都把缺失字段读作其默认值。
         assert_eq!(
             serde_json::from_str::<DesktopMonitor>("{}").unwrap(),
             DesktopMonitor::default()
@@ -1558,7 +1541,7 @@ mod tests {
                 std::fs::read(directory.join("settings.json.bad")).unwrap(),
                 damaged
             );
-            // The next change starts a new file and leaves the damaged one be.
+            // 下一次改动会创建新文件，损坏的文件保留一旁不动。
             store.update(|s| s.onboarding = 1).unwrap();
             assert_eq!(SettingsStore::load(path.clone()).get().onboarding, 1);
             std::fs::remove_file(&path).unwrap();

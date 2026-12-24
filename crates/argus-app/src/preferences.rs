@@ -1,7 +1,7 @@
-//! Native interface preferences, stored atomically alongside application settings.
+//! 原生界面偏好，与应用设置一起原子存储。
 //!
-//! `preferences.json` stores `{"values": {key: value}, "window": placement}`
-//! and preserves other top-level fields.
+//! `preferences.json` 存储 `{"values": {key: value}, "window": placement}`，
+//! 并保留其他顶层字段。
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 #[cfg(test)]
@@ -10,8 +10,7 @@ use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
 pub type Preferences = BTreeMap<String, Value>;
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// The window's normal (restored) bounds in screen pixels and whether it was
-/// maximized.
+/// 窗口常规（还原后）边界，以屏幕像素计，以及是否曾最大化。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlacement {
     pub rect: [i32; 4],
@@ -19,8 +18,8 @@ pub struct WindowPlacement {
 }
 
 impl WindowPlacement {
-    /// Plausible bounds: negative coordinates are fine (a monitor left of or
-    /// above the primary one), corrupt or degenerate sizes are not.
+    /// 合理边界：负坐标可以接受（显示器在主显示器左侧或上方），损坏或异常
+    /// 尺寸不行。
     pub fn valid(self) -> bool {
         let [left, top, right, bottom] = self.rect;
         self.rect.iter().all(|v| v.abs_diff(0) <= 100_000)
@@ -29,19 +28,19 @@ impl WindowPlacement {
     }
 }
 
-/// What the file holds.
+/// 文件的内容形态。
 enum Contents {
-    /// No file, or one JSON object.
+    /// 没有文件，或只有一个 JSON 对象。
     Intact(Map<String, Value>),
-    /// A whole JSON object, `end` bytes long, with something after it: what
-    /// two writes sharing one temporary file left before each write had its
-    /// own (`crate::staging`): the later, shorter content, then the end of
-    /// the longer one. The object is the later write, complete.
+    /// 一个完整的 JSON 对象，长度 `end` 字节，后面还跟着别的内容：两次写入
+    /// 共用同一临时文件、且各自写入前还没有独立临时文件（`crate::staging`）时
+    /// 留下的痕迹——较晚的较短内容，再接较长那一次的结尾部分。该对象是较晚
+    /// 的那次写入，完整的。
     Trailing {
         root: Map<String, Value>,
         end: usize,
     },
-    /// Nothing that starts with a JSON object.
+    /// 开头不是 JSON 对象的内容。
     Unreadable,
 }
 
@@ -90,9 +89,8 @@ fn read_backup_root(path: &Path) -> Option<Map<String, Value>> {
     }
 }
 
-/// The file's top-level object; a missing file is an empty one. The object
-/// a damaged file starts with is read as the file; one that starts with none
-/// falls back to the backup, or is an error when no usable backup exists.
+/// 文件的顶层对象；文件缺失视为空对象。损坏文件开头的对象被当作文件读取；
+/// 开头没有任何对象时回退到备份，若没有可用备份则报错。
 fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
     match read_contents(path)?.0 {
         Contents::Intact(root) | Contents::Trailing { root, .. } => Ok(root),
@@ -101,10 +99,8 @@ fn read_root(path: &Path) -> io::Result<Map<String, Value>> {
     }
 }
 
-/// Copies a damaged file to `preferences.json.bad` and removes the damaged
-/// primary before the write that repairs it, then gives what the write starts
-/// from: the object the file starts with, or nothing. The file is not written
-/// over unless the copy is made.
+/// 在修复写入之前，把损坏文件复制到 `preferences.json.bad` 并移除损坏的主文件，
+/// 然后返回这次写入的起点：文件开头的对象，或空。只有复制成功才会覆盖写入。
 fn keep_aside(path: &Path, contents: Contents, len: usize) -> io::Result<Map<String, Value>> {
     let aside = crate::persist::bad_path(path);
     if let Err(error) = crate::persist::quarantine(path) {
@@ -150,7 +146,7 @@ pub fn load(path: &Path) -> io::Result<Preferences> {
     read_root(path).map(|root| values_of(&root))
 }
 
-/// The saved window placement, if any and plausible.
+/// 已保存的窗口布局（若存在且合理）。
 pub fn window(path: &Path) -> Option<WindowPlacement> {
     let root = read_root(path).ok()?;
     serde_json::from_value::<WindowPlacement>(root.get("window")?.clone())
@@ -164,9 +160,8 @@ fn save(path: &Path, root: &Map<String, Value>) -> io::Result<()> {
     crate::persist::write_atomic(path, &serde_json::to_vec_pretty(&stamped)?)
 }
 
-/// Reads, changes and replaces the file under the write lock. A damaged file
-/// is copied aside first, and never written over without that copy. When the
-/// primary file is unreadable, the previous backup is used as the base.
+/// 在写锁保护下读取、修改并替换文件。损坏文件先复制到一旁，没有这一步绝不
+/// 覆盖写入；主文件不可读时，以最近一次备份为基础。
 fn update(
     path: &Path,
     change: impl FnOnce(&mut Preferences, &mut Map<String, Value>),
@@ -200,12 +195,11 @@ fn update(
 pub fn set(path: &Path, key: String, value: Value) -> io::Result<()> {
     set_many(path, vec![(key, value)])
 }
-/// Whether `key` can name a preference.
+/// `key` 是否可作为偏好名。
 pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 1024
 }
-/// Stores several preferences with one atomic replacement, in order: a later
-/// entry for the same key wins.
+/// 以一次原子替换写入多条偏好，按顺序处理：同一键的后出现项生效。
 pub fn set_many(path: &Path, entries: Vec<(String, Value)>) -> io::Result<()> {
     apply(
         path,
@@ -215,9 +209,8 @@ pub fn set_many(path: &Path, entries: Vec<(String, Value)>) -> io::Result<()> {
             .collect(),
     )
 }
-/// Stores and removes preferences with one atomic replacement, in order: a
-/// later entry for the same key wins, and `None` removes the key, so that it
-/// reads as its default again.
+/// 以一次原子替换写入和删除偏好，按顺序处理：同一键的后出现项生效，`None`
+/// 表示删除该键，使其重新读作默认值。
 pub fn apply(path: &Path, entries: Vec<(String, Option<Value>)>) -> io::Result<()> {
     if entries.iter().any(|(key, _)| !valid_key(key)) {
         return Err(io::Error::other("invalid preference key"));
@@ -231,7 +224,7 @@ pub fn apply(path: &Path, entries: Vec<(String, Option<Value>)>) -> io::Result<(
         }
     })
 }
-/// File-backed store for `preferences.json` on desktop hosts.
+/// 桌面宿主上以文件为后端的 `preferences.json` 存储。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilePreferenceStore {
     path: std::path::PathBuf,
@@ -267,7 +260,7 @@ impl FilePreferenceStore {
     }
 }
 
-/// Saves the window placement, keeping the values.
+/// 保存窗口布局，保留其余值。
 pub fn save_window(path: &Path, placement: WindowPlacement) -> io::Result<()> {
     if !placement.valid() || window(path) == Some(placement) {
         return Ok(());
@@ -322,8 +315,8 @@ mod tests {
         );
         fs::remove_file(file).unwrap();
     }
-    /// What two writes sharing one temporary file left: the later content,
-    /// whole, then the end of the longer earlier one.
+    /// 两次写入共用同一临时文件时留下的痕迹：较晚的完整内容，再接较长的早先
+    /// 那一次的结尾部分。
     #[test]
     fn a_file_with_the_end_of_a_longer_one_after_it_is_repaired() {
         let file = path("trailing");
@@ -337,7 +330,7 @@ mod tests {
             "    \"maximized\": false\n  }\n}"
         );
         fs::write(&file, damaged).unwrap();
-        // Read as the object it starts with, before any write.
+        // 在任何写入之前，按文件开头的对象读取。
         assert_eq!(load(&file).unwrap()["view"], "apps");
         let placement = WindowPlacement {
             rect: [2747, 400, 4151, 1322],
@@ -373,7 +366,7 @@ mod tests {
         let file = path("unkept");
         let aside = file.with_extension("json.bad");
         let _ = fs::remove_dir_all(&aside);
-        // A folder in the copy's place: the copy fails.
+        // 在复制目标位置放一个文件夹：复制失败。
         fs::create_dir_all(&aside).unwrap();
         fs::write(&file, b"{broken").unwrap();
         assert!(set(&file, "view".into(), "list".into()).is_err());

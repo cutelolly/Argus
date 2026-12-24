@@ -1,5 +1,4 @@
-//! User-account validation, wide-character secret zeroization, and `Other user`
-//! process launching.
+//! 用户账户校验、宽字符密钥清零，以及"其他用户"进程启动。
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
@@ -47,9 +46,9 @@ impl Drop for WideSecret {
     }
 }
 
-/// Validates and splits `user` into `(domain, username)` for `LogonUserW` /
-/// `CreateProcessWithLogonW`. UPNs (`user@domain`) take a `None` domain; bare
-/// account names default to the local machine (`Some(".")`).
+/// 校验 `user` 并拆分为 `(domain, username)`，供 `LogonUserW` /
+/// `CreateProcessWithLogonW` 使用。UPN 形式（`user@domain`）取 `None` 域；
+/// 纯账户名默认为本机（`Some(".")`）。
 fn parse_user_account(user: &str) -> Result<(Option<&str>, &str), TaskError> {
     let trimmed = user.trim();
     if trimmed.is_empty()
@@ -108,8 +107,8 @@ fn account_environment(
     }
     .map_err(|e| TaskError::win("LogonUserW", e))?;
     let token = Handle(token);
-    // A loaded profile belongs to the target account. Read it on the launch
-    // worker as that account, then restore the caller before Secondary Logon.
+    // 已加载的配置文件属于目标账户。在启动工作线程上以该账户身份读取它，
+    // 然后在 Secondary Logon 之前恢复调用方身份。
     unsafe { ImpersonateLoggedOnUser(token.0) }
         .map_err(|e| TaskError::win("ImpersonateLoggedOnUser", e))?;
     let mut block = std::ptr::null_mut();
@@ -130,10 +129,9 @@ pub(super) fn launch_other_user_standard(options: &TaskOptions) -> Result<(), Ta
     let account_w = wide(account);
     let domain_w = domain.map(wide);
     let password_w = WideSecret::new(&options.password);
-    // A document or link takes two variables in the account's environment
-    // (`through_association`). Secondary Logon builds that environment only
-    // when given none: build it here from a logon of the same account, as
-    // `launch_other_user_elevated` does for its token.
+    // 文档或快捷方式需要在该账户环境中取两个变量（`through_association`）。
+    // Secondary Logon 只在未提供环境时才自行构建：这里用同一账户的登录自行
+    // 构建，正如 `launch_other_user_elevated` 为其令牌所做的那样。
     let opening = if line.opens() {
         let block = account_environment(
             PCWSTR(account_w.as_ptr()),
@@ -146,10 +144,9 @@ pub(super) fn launch_other_user_standard(options: &TaskOptions) -> Result<(), Ta
     } else {
         None
     };
-    // No desktop named: Secondary Logon then grants the account access to the
-    // window station and desktop inherited from this process. It grants none
-    // for a named one, even `WinSta0\Default`, and the program then fails to
-    // start (0xC0000142).
+    // 不指定桌面名：此时 Secondary Logon 会授予该账户对从本进程继承的窗口站
+    // 和桌面的访问权。若指定了桌面（即使是 `WinSta0\Default`），它反而不授予，
+    // 程序随后启动失败（0xC0000142）。
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         dwFlags: STARTF_USESHOWWINDOW,
@@ -190,8 +187,8 @@ pub(super) fn launch_other_user_elevated(
     options: &TaskOptions,
 ) -> Result<(), TaskError> {
     let (domain, account) = parse_user_account(&options.user)?;
-    // Impersonate `SYSTEM` so `TokenLinkedToken` yields a full impersonation/primary
-    // token rather than an identification-level token.
+    // 模拟 `SYSTEM`，使 `TokenLinkedToken` 得到完整的模拟/主令牌，而非仅标识级
+    // 令牌。
     let mut sys_guard = impersonate_system(session_id).ok().map(|(_, s)| s);
 
     let account_w = wide(account);
@@ -284,8 +281,8 @@ pub(super) fn launch_other_user_elevated(
     if let Some(scope) = &mut sys_guard {
         scope.revert_now();
     }
-    // Secondary Logon grants the other account's logon SID access to the
-    // inherited window station and desktop (`spawn_with_primary_token`).
+    // Secondary Logon 会授予另一账户的登录 SID 对继承的窗口站和桌面的访问权
+    // （见 `spawn_with_primary_token`）。
     spawn_with_primary_token(primary.0, session_id, &options.command, true, None)
 }
 
@@ -293,9 +290,9 @@ pub(super) fn launch_other_user_elevated(
 mod tests {
     use super::*;
 
-    /// Run from a standard account in the lab. Keep a second local test
-    /// account's profile loaded with ARGUS_VM_PROFILE=loaded in its user
-    /// environment. Supply that account's one-time password on standard input.
+    /// 在实验环境中从标准账户运行。保持第二个本地测试账户的配置文件已加载，
+    /// 并在其用户环境中设置 ARGUS_VM_PROFILE=loaded。通过标准输入提供该账户的
+    /// 一次性密码。
     #[test]
     #[ignore = "requires a disposable Windows VM with two accounts"]
     fn vm_reads_the_other_accounts_loaded_environment() {

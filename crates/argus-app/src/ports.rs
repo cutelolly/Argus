@@ -1,4 +1,4 @@
-//! Host/platform ports inverted out of the application layer (`argus-app`).
+//! 从应用层（`argus-app`）反向抽象出的宿主/平台端口。
 
 use std::path::Path;
 
@@ -9,28 +9,27 @@ use argus_core::services::{ServiceAction, StartType};
 
 use crate::settings::{SelectedAdapter, Settings, TaskbarMonitor, Theme};
 
-/// Visual tone & button layout for modal confirmation dialogs requested by
-/// pre-window application flows (such as installer preflight prompts).
+/// 由窗口启动前的应用流程（例如安装程序预检提示）请求的模态确认对话框的
+/// 视觉基调与按钮布局。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
     YesNoWarningDefaultNo,
     RetryCancelWarning,
 }
 
-/// Port for showing synchronous modal confirmation prompts on a host window.
+/// 在宿主窗口上显示同步模态确认提示的端口。
 pub trait DialogPromptPort {
-    /// Returns `true` when the positive/affirmative button (`Yes` / `Retry`) was selected.
+    /// 当用户选择肯定按钮（`Yes` / `Retry`）时返回 `true`。
     fn confirm(&self, owner_window: usize, title: &str, message: &str, kind: PromptKind) -> bool;
 }
 
-/// Port for applying renderer graphics configuration and enumerating adapters.
+/// 应用渲染器图形配置并枚举适配器的端口。
 pub trait GraphicsPort: Send + Sync {
     fn apply(&self, settings: &Settings);
     fn list_adapters(&self, refresh: bool) -> Vec<SelectedAdapter>;
 }
 
-/// Port for desktop shell integration, URL/folder opening, file dialogs, and
-/// main-window/tray visual synchronization.
+/// 桌面外壳集成、URL/文件夹打开、文件对话框，以及主窗口/托盘视觉同步的端口。
 pub trait ShellPort: Send + Sync {
     fn open_url(&self, url: &str) -> Result<(), String>;
     fn open_folder(&self, dir: &Path) -> Result<(), String>;
@@ -46,8 +45,7 @@ pub trait ShellPort: Send + Sync {
     fn windows_system_pointer_ignored(&self) -> bool;
 }
 
-/// Operations that may be routed to the privileged background service when the
-/// current process lacks administrator rights.
+/// 当当前进程缺少管理员权限时，可被路由到特权后台服务执行的操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrivilegedOperation {
     Terminate {
@@ -128,7 +126,7 @@ pub enum PrivilegedOperation {
     },
 }
 
-/// Reply returned by a privileged service execution.
+/// 特权服务执行返回的回复。
 #[derive(Debug, Clone)]
 pub enum PrivilegedReply {
     Done,
@@ -138,17 +136,16 @@ pub enum PrivilegedReply {
     Error(ActionError),
 }
 
-/// Why the kernel sensors could not be prepared.
+/// 内核传感器无法准备就绪的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelSensorError {
     pub message: String,
-    /// Setup stopped for a Windows restart. Only explicit user action can resume it.
+    /// 安装因需要 Windows 重启而停止。只有用户显式操作才能继续。
     pub reboot_required: bool,
-    /// Other software registered the shared driver outside its official
-    /// folders: asked first, the official setup may replace it.
+    /// 其他软件在其官方目录之外注册了该共享驱动：经先询问，官方安装程序
+    /// 可以替换它。
     pub replaceable: bool,
-    /// The name the interface gives the guide's section that tells how to
-    /// resolve the error, where there is one.
+    /// 界面上指南中讲解如何解决该错误的小节名称（若存在）。
     pub help: Option<&'static str>,
 }
 
@@ -163,7 +160,7 @@ impl From<String> for KernelSensorError {
     }
 }
 
-/// Routing outcome returned by [`PrivilegeRouter::route`].
+/// [`PrivilegeRouter::route`] 返回的路由结果。
 #[derive(Debug, Clone)]
 pub enum PrivilegedRoute {
     Absent,
@@ -171,14 +168,13 @@ pub enum PrivilegedRoute {
     Replied(Box<PrivilegedReply>),
 }
 
-/// Port abstracting privilege escalation routing, service identity/driver setup,
-/// and privileged handle scans.
+/// 抽象提权路由、服务身份/驱动安装以及特权句柄扫描的端口。
 pub trait PrivilegeRouter: Send + Sync {
     fn is_own_service(&self, name: &str) -> bool;
     fn validate_operation(&self, op: &PrivilegedOperation) -> Result<(), ActionError>;
     fn route(&self, op: &PrivilegedOperation) -> Result<PrivilegedRoute, String>;
-    /// `replace` only after the user agreed to replace what a replaceable
-    /// [`KernelSensorError`] reported.
+    /// 只有在用户同意替换某个可替换的 [`KernelSensorError`] 所报告的驱动后，
+    /// 才传 `replace`。
     fn ensure_kernel_sensors_ready(&self, replace: bool) -> Result<(), KernelSensorError>;
     fn kernel_sensors_diagnostic_status(&self) -> String;
     fn find_handle_lockers(&self, paths: Vec<String>) -> HandleReport;

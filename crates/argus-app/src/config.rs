@@ -1,4 +1,4 @@
-//! Release metadata shared by the application adapters.
+//! 各应用适配器共享的发布元数据。
 pub const PROXY_PRESETS: [&str; 3] = [
     "https://gh-proxy.com/",
     "https://gh-proxy.org/",
@@ -24,7 +24,7 @@ impl BuildKind {
     }
 }
 
-/// The installed artifact's identity is independent of its update feed.
+/// 已安装产物的身份独立于其更新通道。
 pub fn build_kind(display_version: &str, development: bool) -> BuildKind {
     if development {
         BuildKind::Development
@@ -44,9 +44,9 @@ pub fn identifier() -> &'static str {
         .as_str()
         .expect("application identifier")
 }
-/// A compiled development profile remains stable when the executable is copied
-/// for hot reload, while independent worktrees never share settings or locks.
-/// `scripts/dev-data.mjs` mirrors this derivation; change both together.
+/// 编译出的开发配置在可执行文件被复制用于热重载时保持稳定，
+/// 而独立工作树之间从不共享设置或锁。
+/// `scripts/dev-data.mjs` 镜像了这套推导规则；两处需一并修改。
 pub fn development_identifier(workspace: &str) -> String {
     use sha2::{Digest, Sha256};
     let workspace = if cfg!(windows) {
@@ -106,7 +106,7 @@ mod tests {
         let one = super::development_identifier("D:/Projects/Argus/src-gpui");
         assert!(super::valid_identifier(&one));
         assert_ne!(one, super::identifier());
-        // scripts/dev-data.mjs derives the same name to find a development profile.
+        // scripts/dev-data.mjs 推导出同一个名称，以找到开发配置。
         assert_eq!(
             one,
             format!("{}.devbuild.2d4d646ed1c5", super::identifier())

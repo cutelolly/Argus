@@ -1,4 +1,4 @@
-//! Temporary files that replace a file whole.
+//! 用于整体替换一个文件的临时文件。
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -7,13 +7,12 @@ use std::{
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Creates a new, empty file beside `path` that no other writer has open: its
-/// name carries the process id and a counter, and it is created only if it
-/// does not exist yet.
+/// 在 `path` 旁创建一个新的空文件，且没有任何其他写入者打开它：其名称携带
+/// 进程 id 和一个计数器，并且仅在该文件尚不存在时才创建。
 ///
-/// Two writers sharing one temporary name, in one process or in two, would
-/// each truncate it and write from the start; the shorter content would then
-/// keep the end of the longer one after it and replace `path` that way.
+/// 两个写入者共用同一个临时名字时（同一进程或两个进程），各自都会截断它并
+/// 从头写入；较短的内容其后会保留较长那次内容的结尾部分，从而以这种方式
+/// 替换 `path`。
 pub(crate) fn create(path: &Path) -> io::Result<(PathBuf, fs::File)> {
     let name = path
         .file_name()
@@ -21,7 +20,7 @@ pub(crate) fn create(path: &Path) -> io::Result<(PathBuf, fs::File)> {
         .to_string_lossy()
         .into_owned();
     let mut taken = None;
-    // A name can only be taken by a file a process with the same id left.
+    // 只有同一 id 的进程留下的文件才可能占用这个名字。
     for _ in 0..8 {
         let staging = path.with_file_name(format!(
             "{name}.{}-{}.tmp",
@@ -44,12 +43,12 @@ pub(crate) fn create(path: &Path) -> io::Result<(PathBuf, fs::File)> {
     Err(taken.unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists)))
 }
 
-/// How long a temporary file of `create` may stay before a later write takes
-/// it for one a crash or a power loss left: a write lasts milliseconds.
+/// `create` 产生的临时文件可以保留多久，之后才会被后续写入者当作崩溃或断电
+/// 留下的残留：一次写入只持续几毫秒。
 const STALE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Removes the temporary files of `create` for `path` that writes cut short
-/// left beside it, as each name is used once and none is written again.
+/// 清除 `create` 为 `path` 产生的、被中断写入留在旁边的临时文件，因为每个名字
+/// 只使用一次，之后不会再被写入。
 fn sweep(path: &Path, name: &str) {
     let Some(dir) = path.parent() else {
         return;
@@ -74,8 +73,8 @@ fn sweep(path: &Path, name: &str) {
     }
 }
 
-/// Whether `file` is a name `create` gives for a file named `name`:
-/// `<name>.<process id>-<counter>.tmp`.
+/// `file` 是否为 `create` 为名为 `name` 的文件生成的名字：
+/// `<name>.<process id>-<counter>.tmp`。
 fn is_staging(name: &str, file: &str) -> bool {
     file.strip_prefix(name)
         .and_then(|rest| rest.strip_prefix('.'))
@@ -135,7 +134,7 @@ mod tests {
         let (own, file) = create(&target).unwrap();
         drop(file);
         assert!(!stale.exists());
-        // One that may still be written, the file itself and others stay.
+        // 可能仍被写入的那一个、目标文件本身以及其他文件都保留。
         assert!(recent.exists() && other.exists() && own.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -155,7 +154,7 @@ mod tests {
         let (first, mut longer) = create(&target).unwrap();
         let (second, mut shorter) = create(&target).unwrap();
         assert_ne!(first, second);
-        // Overlapping writes no longer share one file.
+        // 相互重叠的写入不再共用同一个文件。
         longer.write_all(b"{\"values\":{\"a\":1,\"b\":2}}").unwrap();
         shorter.write_all(b"{\"values\":{}}").unwrap();
         drop((longer, shorter));

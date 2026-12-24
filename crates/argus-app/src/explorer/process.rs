@@ -1,4 +1,4 @@
-//! Prepare a replacement shell without running its main thread until the old one exits.
+//! 准备一个替换外壳，但在旧外壳退出前不运行其主线程。
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
@@ -74,8 +74,8 @@ impl Prepared {
         unsafe { CreateEnvironmentBlock(&mut environment, Some(shell_token.0), false) }
             .map_err(|e| RestartError::win(ErrorKind::Prepare, e).at(Stage::Environment))?;
         let environment = Environment(environment);
-        // Process/thread object security otherwise comes from the elevated
-        // creator, preventing the desktop account from managing its new shell.
+        // 否则进程/线程对象的安全描述符来自提权的创建者，桌面账户将无法管理
+        // 它的新外壳。
         let dacl_data = token_data(shell_token.0, TokenDefaultDacl)?;
         let dacl = unsafe { &*dacl_data.as_ptr().cast::<TOKEN_DEFAULT_DACL>() };
         let integrity = token_data(shell_token.0, TokenIntegrityLevel)?;
@@ -124,9 +124,8 @@ impl Prepared {
         startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
         startup.lpAttributeList = attribute.pointer();
         let mut info = PROCESS_INFORMATION::default();
-        // Inherit the desktop's token, including an elevated desktop's original
-        // rights. Launch Explorer directly so Argus compatibility flags do not
-        // change the replacement's elevation requirements.
+        // 继承桌面的令牌，包括已提权桌面的原始权限。直接启动 Explorer，避免
+        // Argus 的兼容标志改变替换外壳的提权要求。
         unsafe {
             CreateProcessW(
                 PCWSTR(file.as_ptr()),
@@ -170,7 +169,7 @@ impl Prepared {
 impl Drop for Prepared {
     fn drop(&mut self) {
         if self.pending {
-            // Only our never-started replacement is cancelled, never the live shell.
+            // 只取消我们从未启动的替换外壳，绝不影响正在运行的外壳。
             let _ = unsafe { TerminateProcess(self.process.0, 1) };
             let _ = unsafe { WaitForSingleObject(self.process.0, 5000) };
         }

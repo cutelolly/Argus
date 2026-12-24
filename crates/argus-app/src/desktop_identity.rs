@@ -1,4 +1,4 @@
-//! Desktop account verification for safe installer restart and de-elevation.
+//! 桌面账户校验，用于安全地重启安装程序与降权。
 
 #[derive(Debug)]
 pub struct IdentityError {
@@ -86,7 +86,7 @@ mod native {
         Ok(String::from_utf16_lossy(&buffer[..len]))
     }
 
-    /// Match the window station's logon SID, not a process name or the foreground window.
+    /// 匹配窗口站的登录 SID，而非进程名或前台窗口。
     pub fn desktop_token() -> Result<Handle, IdentityError> {
         let station = unsafe { GetProcessWindowStation() };
         let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) };

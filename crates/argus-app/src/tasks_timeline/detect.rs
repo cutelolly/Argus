@@ -1,17 +1,15 @@
-//! Recognition of AI applications and user-defined process rules.
+//! 识别 AI 应用与用户自定义进程规则。
 //!
-//! Only executable identity and packaged app identity are inspected. Command
-//! lines, conversation text and window titles are deliberately not read here.
+//! 只检查可执行文件身份与打包应用身份。这里刻意不读取命令行、对话文本和
+//! 窗口标题。
 
 use argus_core::ProcessRow;
 
-/// Exact executable names of applications whose main process is a dedicated
-/// AI client, AI programming environment, an editor with a built-in AI
-/// chat/assistant panel, or a browser that can reach online AI chat
-/// websites. Because Argus inspects process identity only (never command
-/// lines, URLs or window titles), a browser process is attributed to AI
-/// activity as a whole: all of its tabs share the task, even when some tabs
-/// are unrelated to AI.
+/// 主进程是专用 AI 客户端、AI 编程环境、带内置 AI 聊天/助手面板的编辑器，
+/// 或能访问在线 AI 聊天网站的浏览器的应用，其可执行文件名在此精确列出。
+/// 由于 Argus 只检查进程身份（从不检查命令行、URL 或窗口标题），浏览器进程整体
+/// 被归因到 AI 活动：它的所有标签页共享同一任务，即使其中某些标签页与 AI
+/// 无关。
 const BUILT_IN_EXECUTABLES: &[&str] = &[
     "aider.exe",
     "antigravity.exe",
@@ -64,8 +62,8 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
 
 const BUILT_IN_PACKAGES: &[&str] = &["openai.chatgpt-desktop", "microsoft.copilot"];
 
-/// Editors and IDEs whose built-in AI chat panel makes them AI coding
-/// environments. Generic editors without such a panel are not listed.
+/// 因内置 AI 聊天面板而成为 AI 编程环境的编辑器与 IDE。没有此类面板的通用
+/// 编辑器不列入。
 const CODING_EXECUTABLES: &[&str] = &[
     "antigravity.exe",
     "code.exe",
@@ -200,20 +198,20 @@ mod tests {
     fn recognizes_dedicated_ai_apps_and_editors_with_ai_but_not_browsers() {
         assert!(built_in_ai(&row("Claude.exe", None)));
         assert!(built_in_ai(&row("Trae CN.exe", None)));
-        // VS Code ships a built-in Copilot chat panel, so it is recognized.
+        // VS Code 自带 Copilot 聊天面板，因此被识别。
         assert!(built_in_ai(&row("Code.exe", None)));
         assert_eq!(category(&row("Code.exe", None), false), TaskCategory::Coding);
-        // JetBrains IDEs ship a built-in AI Assistant panel.
+        // JetBrains 的 IDE 自带 AI Assistant 面板。
         assert!(built_in_ai(&row("idea64.exe", None)));
         assert!(built_in_ai(&row("pycharm64.exe", None)));
-        // Zed ships a built-in agent.
+        // Zed 自带内置 agent。
         assert!(built_in_ai(&row("zed.exe", None)));
-        // Browsers that can reach online AI chat sites are now attributed to
-        // AI activity as a whole (process identity only, no URL inspection).
+        // 能访问在线 AI 聊天网站的浏览器现在整体归因到 AI 活动（只看进程身份，
+        // 不检查 URL）。
         assert!(built_in_ai(&row("chrome.exe", None)));
         assert!(built_in_ai(&row("msedge.exe", None)));
         assert!(built_in_ai(&row("firefox.exe", None)));
-        // Plain ollama (no desktop app) remains excluded.
+        // 纯 ollama（没有桌面应用）仍排除在外。
         assert!(!built_in_ai(&row("ollama.exe", None)));
     }
 

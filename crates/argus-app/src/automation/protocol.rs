@@ -1,20 +1,18 @@
-//! What the bridge asks the running Argus over the local pipe, and what it
-//! is told. One request and one reply per connection, each a JSON message.
+//! 桥接进程通过本地管道向正在运行的 Argus 提出什么请求，以及它收到什么回复。
+//! 每条连接一次请求、一次回复，各为一条 JSON 消息。
 //!
-//! Both ends are normally the same build; a bridge and an instance of
-//! different versions meet after an update the instance has not restarted
-//! for, or when a portable copy and an installed one share an identifier.
-//! `PROTOCOL` changes whenever a query or an answer changes shape (at most
-//! once between releases), and an instance refuses a request of another
-//! protocol before reading it, so that neither side misreads the other.
+//! 两端通常来自同一构建；桥接进程与实例版本不同的情况，出现在实例尚未因更新
+//! 而重启，或便携版与安装版共用同一标识符时。每当查询或回答的结构发生变化
+//! `PROTOCOL` 就会变更（两次发布之间至多一次），实例会在读取请求之前拒绝
+//! 其他协议的请求，从而避免任何一方误读对方。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PROTOCOL: u32 = 3;
-/// The longest request the instance reads.
+/// 实例读取的最长请求。
 pub const MAX_REQUEST: usize = 64 * 1024;
-/// The longest reply the bridge reads.
+/// 桥接进程读取的最长回复。
 pub const MAX_REPLY: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,8 +22,8 @@ pub struct Request {
     pub query: Query,
 }
 
-/// What a tool call asks. Times are Unix milliseconds; the bridge has read
-/// them from the client's words already.
+/// 一次工具调用所提出的请求。时间均为 Unix 毫秒；桥接进程已从客户端的自然
+/// 语言中读出。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -38,9 +36,9 @@ pub enum Query {
     Processes {
         sort: ProcessSort,
         limit: usize,
-        /// Only processes whose name contains this, ignoring case.
+        /// 只列出名称（忽略大小写）包含此子串的进程。
         name: Option<String>,
-        /// One row per executable name, adding up its processes.
+        /// 每个可执行文件名一行，汇总其全部进程。
         by_name: bool,
     },
     Process {
@@ -113,7 +111,7 @@ pub enum SeriesMetrics {
 }
 
 impl SeriesMetrics {
-    // Both the bridge and the instance validate the selection before reading history.
+    // 桥接进程与实例都会在读历史之前校验所选指标。
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Keys(keys) if !(1..=8).contains(&keys.len()) => {
@@ -137,7 +135,7 @@ pub enum ProcessSort {
 
 pub use argus_core::history::TableSort as HistorySort;
 
-/// The instance's reply: the answer, or why there is none.
+/// 实例的回复：回答内容，或为什么没有回答。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
@@ -148,11 +146,11 @@ pub enum Reply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Refusal {
-    /// The query does not make sense (an unknown metric, a reversed range).
+    /// 查询本身不合理（未知指标、范围颠倒）。
     Invalid,
-    /// What the query reads is not there: no sample yet, no history.
+    /// 查询所读的内容尚不存在：尚未采样、没有历史记录。
     Unavailable,
-    /// The bridge speaks another protocol: the two are different versions.
+    /// 桥接进程使用其他协议：两端版本不同。
     Protocol,
 }
 
@@ -165,8 +163,8 @@ impl Reply {
     }
 }
 
-/// Reads a request, refusing one of another protocol before its query: a
-/// newer bridge may ask what this instance cannot parse.
+/// 读取请求，并在解析其查询之前拒绝其他协议的请求：较新的桥接进程可能
+/// 提出本实例无法解析的内容。
 pub fn read_request(bytes: &[u8]) -> Result<Request, Reply> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|_| Reply::refused(Refusal::Invalid, "The request is not JSON."))?;
@@ -185,24 +183,24 @@ pub fn read_request(bytes: &[u8]) -> Result<Request, Reply> {
         .map_err(|e| Reply::refused(Refusal::Invalid, format!("Unreadable request: {e}")))
 }
 
-/// The state of AI access the settings page shows.
+/// 设置页显示的 AI 访问状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AccessStatus {
-    /// The pipe is open for AI clients.
+    /// 管道已为 AI 客户端打开。
     pub listening: bool,
-    /// Why it could not be opened: the system's error code.
+    /// 为什么打不开：系统错误码。
     pub failure: Option<u32>,
-    /// What an AI client starts: this program with these arguments.
+    /// AI 客户端启动什么：这个程序加这些参数。
     pub program: String,
     pub args: Vec<String>,
-    /// The latest request answered since Argus started.
+    /// 自 Argus 启动以来最近一次被回答的请求。
     pub last: Option<LastAccess>,
 }
 
 impl AccessStatus {
-    /// The command as a command line: the program quoted where it has a
-    /// space, as a client's "command" box or a shell takes it.
+    /// 命令行形式的命令：程序名含空格时加引号，与客户端"command"输入框或
+    /// shell 接收的形式一致。
     pub fn command_line(&self) -> String {
         std::iter::once(self.program.as_str())
             .chain(self.args.iter().map(String::as_str))
@@ -217,8 +215,8 @@ impl AccessStatus {
             .join(" ")
     }
 
-    /// The entry most clients' configuration files take (`mcpServers`, a
-    /// command started over standard input and output).
+    /// 多数客户端配置文件采用的条目（`mcpServers`，一个经标准输入输出启动的
+    /// 命令）。
     pub fn client_config(&self) -> String {
         let config = serde_json::json!({
             "mcpServers": {
@@ -235,10 +233,9 @@ impl AccessStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LastAccess {
-    /// Unix milliseconds.
+    /// Unix 毫秒。
     pub at: i64,
-    /// The program that started the bridge, as Argus names it; None when
-    /// it could not be told.
+    /// 启动桥接进程的程序，以 Argus 的叫法；无法判断时为 None。
     pub client: Option<String>,
 }
 

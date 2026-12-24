@@ -1,8 +1,7 @@
-//! The tools an AI client sees, and how their arguments become a `Query`.
+//! AI 客户端可见的工具，以及它们的参数如何转换为 `Query`。
 //!
-//! Descriptions and messages are written for the model, in English, like log
-//! text: they are not interface text and do not go through `locales/`. The
-//! tools carry no `title` (clients show it to the user) for the same reason.
+//! 描述与消息面向模型、以英文撰写，如同日志文本：它们不是界面文字，不经过
+//! `locales/`。出于同一原因，工具不携带 `title`（客户端会把它展示给用户）。
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -15,7 +14,7 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 struct Tool {
     name: &'static str,
     description: &'static str,
-    /// Each argument: name, JSON Schema.
+    /// 每个参数：名称、JSON Schema。
     arguments: fn() -> Vec<(&'static str, Value)>,
     required: &'static [&'static str],
 }
@@ -279,7 +278,7 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-/// The `tools/list` result.
+/// `tools/list` 的结果。
 pub fn list() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
@@ -288,9 +287,9 @@ pub fn list() -> Value {
                 .into_iter()
                 .map(|(name, schema)| (name.to_owned(), schema))
                 .collect();
-            // Plain object schemas only: some clients' function calling accepts
-            // no type lists or conditionals and then drops every tool. `query`
-            // takes a null argument as left out and enforces `keys` xor `adapter`.
+            // 只使用纯对象 schema：某些客户端的函数调用不接受类型列表或条件，
+            // 否则会丢弃全部工具。`query` 把 null 参数当作省略，并强制 `keys` 与
+            // `adapter` 二选一。
             json!({
                 "name": tool.name,
                 "description": tool.description,
@@ -314,14 +313,14 @@ pub fn list() -> Value {
 
 #[derive(Debug, PartialEq)]
 pub enum CallError {
-    /// No such tool: a protocol error.
+    /// 不存在该工具：协议错误。
     Unknown,
-    /// The arguments are wrong: told to the model as the tool's result.
+    /// 参数有误：作为工具的结果告知模型。
     Arguments(String),
 }
 
-/// The query a tool call asks. `now` is Unix milliseconds; `offset_at`
-/// gives local time's offset from UTC in seconds at a moment.
+/// 一次工具调用所提出的查询。`now` 为 Unix 毫秒；`offset_at` 给出某一时刻本地
+/// 时间相对 UTC 的偏移（秒）。
 pub fn query(
     name: &str,
     arguments: &Value,
@@ -387,7 +386,7 @@ pub fn query(
         }
         "get_history_series" => {
             let (from, to) = args.range()?;
-            // A null argument counts as absent, as for every other tool.
+            // null 参数视为省略，与其他所有工具一致。
             let metrics = match (args.get("keys"), args.get("adapter")) {
                 (Some(keys), None) => SeriesMetrics::Keys(
                     Vec::<String>::deserialize(keys)
@@ -622,7 +621,7 @@ mod tests {
                     "{required}"
                 );
             }
-            // Model-facing only: no title a client would show.
+            // 只面向模型：没有客户端会展示的标题。
             assert!(tool.get("title").is_none());
         }
     }
@@ -740,8 +739,7 @@ mod tests {
             ask("get_network_topology", json!({})),
             Ok(Query::NetworkTopology)
         );
-        // Clients that fill unset optional arguments with null are answered
-        // as if they had left them out.
+        // 用 null 填充未设置可选参数的客户端，会按省略该参数处理并获得回答。
         assert_eq!(
             ask(
                 "get_history_series",

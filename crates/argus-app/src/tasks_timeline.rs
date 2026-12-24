@@ -1,18 +1,13 @@
-//! Local task timelines, process attribution and energy accounting.
+//! 本地任务时间线、进程归因与能耗核算。
 //!
-//! A task is a user- or AI-defined group of process instances. Descendants of
-//! its roots are attached only while the parent instance is present in the
-//! current process snapshot, so a reused PID cannot adopt unrelated children.
-//! Counters are accumulated from consecutive samples only. When several tasks
-//! contain the same instance at the same time, each task receives an equal
-//! share of that interval's activity; memory peaks are not divided because
-//! shared working set is not an additive resource.
+//! 任务是用户或 AI 定义的一组进程实例。其根实例的后代只在父实例仍存在于当前
+//! 进程快照时才被挂接，因此复用的 PID 不会收揽不相关的子进程。各计数只从连续
+//! 采样中累积。同一时间多个任务包含同一实例时，每个任务按等分获得该区间活动量；
+//! 内存峰值不做分摊，因为共享工作集不是可加资源。
 //!
-//! Energy figures have two deliberately separate meanings. `estimated*`
-//! values allocate measured CPU/GPU energy by the task's share of all process
-//! activity. `observed*` values are the whole machine's measured CPU package
-//! and GPU board energy while the task was active; they are not process-local
-//! measurements and must not be summed across tasks.
+//! 能耗数值有两种刻意区分的含义。`estimated*` 值按任务在全部进程活动中的占比，
+//! 分摊实测的 CPU/GPU 能耗；`observed*` 值是任务活跃期间整机实测的 CPU 封装与
+//! GPU 板卡能耗，它们不是进程级测量，绝不能跨任务相加。
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -31,27 +26,27 @@ pub use domain_ai::{vendor_for_domain, VendorIpMap};
 
 use integrity::{IntegrityBlock, IntegrityStatus};
 
-/// Current independent task-store layout. This is not the v5/v6 history format.
-/// v2 adds the signed integrity block; v1 files are read and upgraded on next save.
+/// 当前独立任务存储的格式版本。这不是 v5/v6 的历史格式。
+/// v2 增加了带签名的完整性块；v1 文件可读，并在下次保存时升级。
 const TASK_STORE_VERSION: u32 = 2;
-/// A long gap, including sleep or a stalled sampler, contributes no counters.
+/// 过长的间隔（含睡眠或采样器停滞）不产生任何计数。
 const MAX_INTERVAL_MS: i64 = 35_000;
-/// Completed tasks are retained for 30 days and bounded in count.
+/// 已完成任务保留 30 天，并按数量设上限。
 const COMPLETED_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_COMPLETED_TASKS: usize = 50;
 const MAX_PROCESSES_PER_TASK: usize = 512;
 const MAX_PHASES_PER_TASK: usize = 1024;
 const MAX_TASK_SAMPLES: usize = 2048;
 const RECENT_TASK_SAMPLES: usize = 512;
-/// File changes retained per process and per task; oldest entries leave first.
+/// 每个进程和每个任务保留的文件变更数；最旧的条目先被淘汰。
 const MAX_FILE_EVENTS_PER_PROCESS: usize = 128;
 const MAX_TASK_FILE_EVENTS: usize = 512;
 const MAX_MACHINE_SAMPLES: usize = 4096;
 const RECENT_MACHINE_SAMPLES: usize = 1024;
 const SAVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// A process instance identity. Creation time prevents PID reuse from joining
-/// two unrelated program runs.
+/// 一个进程实例的身份。创建时间用于防止 PID 复用时把两次不相关的程序运行
+/// 合并到一起。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInstance {
@@ -100,8 +95,8 @@ pub enum TaskStatus {
     #[default]
     Active,
     Ended,
-    /// Argus stopped while this task was active. Its process lineage was not
-    /// observed continuously across the restart, so it is not resumed silently.
+    /// 该任务活跃期间 Argus 停止运行。重启后其进程链未被连续观察到，因此不会
+    /// 被静默恢复。
     Interrupted,
 }
 
@@ -122,7 +117,7 @@ pub enum TaskFileKind {
     Delete,
 }
 
-/// One file change attributed to a tracked process.
+/// 归因到某个被跟踪进程的一次文件变更。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackedFileEvent {
@@ -139,13 +134,12 @@ pub struct TrackedProcess {
     pub name: String,
     pub path: Option<String>,
     pub root: bool,
-    /// The verified parent instance when lineage was discovered. Explicitly
-    /// attached roots and records loaded from older files have no parent.
+    /// 发现进程链时核实过的父实例。显式挂接的根实例和从旧文件加载的记录
+    /// 没有父实例。
     pub parent: Option<ProcessInstance>,
     pub first_seen: i64,
     pub last_seen: i64,
-    /// Whether the instance was attached as an explicitly selected root.
-    /// Descendant attribution is inferred from the live parent relationship.
+    /// 该实例是否作为显式选定的根挂接。后代归因依据实时的父子关系推断。
     pub explicit: bool,
     pub cpu_ms: u64,
     pub io_read_bytes: u64,
@@ -156,34 +150,33 @@ pub struct TrackedProcess {
     pub network_sent_bytes: Option<u64>,
     pub gpu_percent_seconds: f64,
     pub memory_peak_bytes: u64,
-    /// This instance's share of measured package/GPU energy, estimated from
-    /// its activity. These are allocations, not a process energy sensor.
+    /// 该实例按其活动量估算出的封装/GPU 能耗分摊。这些是分配值，不是进程级
+    /// 能耗传感器读数。
     pub estimated_cpu_joules: f64,
     pub estimated_gpu_joules: f64,
     pub cpu_energy_measured: bool,
     pub gpu_energy_measured: bool,
-    /// Recent file edits, creations and deletions from the privileged trace.
+    /// 来自特权跟踪的近期文件编辑、创建与删除。
     pub file_events: Vec<TrackedFileEvent>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskEnergy {
-    /// Estimated share of measured CPU package energy, in joules.
+    /// 实测 CPU 封装能耗的估算分摊值，单位焦耳。
     pub estimated_cpu_joules: f64,
-    /// Estimated share of measured GPU board energy, in joules.
+    /// 实测 GPU 板卡能耗的估算分摊值，单位焦耳。
     pub estimated_gpu_joules: f64,
-    /// Whole-machine CPU package energy during the task, in joules.
+    /// 任务期间整机 CPU 封装能耗，单位焦耳。
     pub observed_cpu_joules: f64,
-    /// Whole-machine GPU board energy during the task, in joules.
+    /// 任务期间整机 GPU 板卡能耗，单位焦耳。
     pub observed_gpu_joules: f64,
     pub cpu_measured: bool,
     pub gpu_measured: bool,
 }
 
-/// One resource observation. The same shape describes the whole machine, a
-/// task and a process. `None` means the source did not know that value for
-/// this interval; it must not be charted as zero.
+/// 一次资源观测。同一结构同时描述整机、任务和进程。`None` 表示数据源在该区间
+/// 不知道这个值；绝不能按零绘制成图。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskResourceSample {
@@ -196,17 +189,17 @@ pub struct TaskResourceSample {
     pub network_bytes_per_second: Option<f64>,
     pub cpu_watts: Option<f64>,
     pub gpu_watts: Option<f64>,
-    /// Machine-wide sensor readings. Task and process samples leave these
-    /// `None` because temperature is not attributable to one process.
+    /// 整机级传感器读数。任务与进程样本把它们留为 `None`，因为温度无法归因
+    /// 到某个进程。
     pub cpu_celsius: Option<f64>,
     pub gpu_celsius: Option<f64>,
-    /// True after an invalid sampling interval. Decimation never bridges this
-    /// boundary with an interpolated-looking continuous segment.
+    /// 紧跟在无效采样区间之后时为真。抽稀绝不会用看似插值出来的连续线段
+    /// 跨过这个边界。
     #[serde(default)]
     pub gap_before: bool,
 }
 
-/// One tracked process instance's resource curve within a task.
+/// 一个被跟踪进程实例在某任务内的资源曲线。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskProcessSeries {
@@ -215,8 +208,8 @@ pub struct TaskProcessSeries {
     pub samples: Vec<TaskResourceSample>,
 }
 
-/// Resource curves for one time range. Map keys are task IDs; only tasks
-/// with at least one point are present.
+/// 某一时间范围的资源曲线。映射的键是任务 ID；只有至少含一个数据点的任务
+/// 才会出现。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskSeriesView {
@@ -241,20 +234,18 @@ pub struct TaskRecord {
     pub phases: Vec<TaskPhase>,
     pub processes: Vec<TrackedProcess>,
     pub energy: TaskEnergy,
-    /// Valid complete intervals. Older task files stored this as a numeric
-    /// `samples`; new files use `sampleIntervals` and `samples` for the curve.
+    /// 有效的完整区间数。旧任务文件把它存为数值型的 `samples`；新文件用
+    /// `sampleIntervals` 计数，`samples` 存曲线点。
     pub sample_intervals: u64,
     pub gaps: u64,
     pub truncated: bool,
     pub samples: Vec<TaskResourceSample>,
-    /// Process curves are persisted with the record but omitted from the
-    /// overview response.
+    /// 进程曲线随记录一并持久化，但不出现在概览响应中。
     pub process_samples: Vec<TaskProcessSeries>,
 }
 
-/// On-disk compatibility shape for [`TaskRecord`]. `samples` was once the
-/// interval counter, so a number there is migrated while an array is read as
-/// resource points.
+/// [`TaskRecord`] 在磁盘上的兼容结构。`samples` 曾经是区间计数器，因此读到
+/// 数值时要迁移，读到数组时则按资源点处理。
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct TaskRecordWire {
@@ -389,7 +380,7 @@ pub struct PowerStatus {
     pub cpu_graphics_watts: Option<f32>,
     pub cpu_memory_watts: Option<f32>,
     pub gpus: Vec<GpuPower>,
-    /// Negative while the battery discharges, in milliwatts.
+    /// 电池放电时为负值，单位毫瓦。
     pub battery_rate_mw: Option<i32>,
     pub measured: bool,
 }
@@ -439,8 +430,7 @@ pub struct AutomationView {
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskOverview {
     pub tasks: Vec<TaskView>,
-    /// First and last observed sampling time, including idle periods whose
-    /// resource samples have already been decimated or pruned.
+    /// 观测到的最早与最晚采样时间，含那些资源样本已被抽稀或剪除的空闲时段。
     #[serde(default)]
     pub monitor_range: Option<(i64, i64)>,
     pub active_count: usize,
@@ -456,8 +446,8 @@ struct TaskStore {
     version: u32,
     next_id: u64,
     tasks: Vec<TaskRecord>,
-    /// First/last sampling time for the automatic range. Older stores omit
-    /// this and derive an equivalent range from retained samples and tasks.
+    /// 自动范围的最早/最晚采样时间。旧存储没有这个字段，需从保留的样本和
+    /// 任务推算等价范围。
     #[serde(default)]
     monitor_range: Option<(i64, i64)>,
     machine_energy: MachineEnergy,
@@ -465,9 +455,9 @@ struct TaskStore {
     machine_samples: Vec<TaskResourceSample>,
     #[serde(default)]
     automation: AutomationSettings,
-    /// Signed integrity block. It is excluded from the bytes it signs (see
-    /// `seal`): the block is computed over the store with this field blank,
-    /// then filled in and written. `#[serde(default)]` keeps v1 files valid.
+    /// 带签名的完整性块。它不计入所签名的字节（见 `seal`）：先把该字段留空
+    /// 计算整个存储的签名，再填入并写出。`#[serde(default)]` 保证 v1 文件
+    /// 仍能正常读取。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integrity: Option<IntegrityBlock>,
 }
@@ -758,9 +748,8 @@ fn build_curve_chunks<'a>(
     chunks
 }
 
-/// The mutable recorder is shared by the sampler and host command handlers.
-/// All persistence is best effort on the sampling path; explicit commands
-/// receive the write error instead of silently claiming success.
+/// 可变的记录器，由采样器与宿主命令处理器共享。采样路径上的所有持久化都是
+/// 尽力而为；显式命令会直接拿到写入错误，而不是被静默地报为成功。
 pub struct TaskTimeline {
     store: TaskStore,
     path: Option<PathBuf>,
@@ -772,9 +761,9 @@ pub struct TaskTimeline {
     /// 已写入磁盘的任务曲线分片签名，用于跳过未变化的曲线文件。
     saved_curves: HashMap<u64, SavedCurveState>,
     gap_before_next_sample: bool,
-    /// Latest values shown by the page; not persisted.
+    /// 页面展示的最新值；不持久化。
     latest_power: PowerStatus,
-    /// When an automatic session's root was first found missing.
+    /// 自动会话的根实例首次被发现缺失的时刻。
     automatic_missing_since: HashMap<u64, i64>,
     /// 厂商域名解析出的远程 IP 集合；非持久化，启动后首次采样时后台重建。
     vendor_ips: domain_ai::VendorIpMap,
@@ -815,8 +804,8 @@ impl Default for TaskTimeline {
 }
 
 impl TaskTimeline {
-    /// Loads the independent task file. A damaged file is preserved under a
-    /// `.corrupt-<timestamp>` name rather than overwritten or discarded.
+    /// 加载独立任务文件。损坏的文件会以 `.corrupt-<timestamp>` 的名字保留下来，
+    /// 而不是被覆盖或丢弃。
     pub fn load(path: PathBuf) -> Self {
         let mut timeline = Self {
             path: Some(path.clone()),
@@ -824,14 +813,12 @@ impl TaskTimeline {
         };
         match fs_read(&path) {
             Ok(bytes) => match serde_json::from_slice::<TaskStore>(&bytes) {
-                // Accept both v2 (signed) and v1 (legacy, no integrity block)
-                // so existing user data upgrades in place on next save.
+                // 同时接受 v2（带签名）和 v1（旧格式、无完整性块），使用中的
+                // 用户数据在下次保存时原地升级。
                 Ok(mut store) if store.version == TASK_STORE_VERSION || store.version == 1 => {
-                    // Verify the integrity block. We must reproduce the exact
-                    // bytes that were signed at save time: the store pretty-
-                    // printed with the block field blank. Using the same
-                    // serializer (`to_vec_pretty`) as `save_now` keeps the
-                    // hash stable across the round-trip.
+                    // 校验完整性块。必须复现保存时被签名的精确字节：把完整性块
+                    // 字段留空后 pretty-print 出来的存储。使用与 `save_now` 相同
+                    // 的序列化器（`to_vec_pretty`），保证往返后哈希值稳定。
                     let verified = match store.integrity.clone() {
                         Some(block) => {
                             store.integrity = None;
@@ -840,16 +827,15 @@ impl TaskTimeline {
                                 Err(_) => IntegrityStatus::Tampered,
                             }
                         }
-                        // A v1 store upgraded in place has no block yet.
+                        // 原地升级的 v1 存储还没有完整性块。
                         None => IntegrityStatus::Legacy,
                     };
                     match verified {
-                        // Valid: use as-is. Legacy (v1, no block): accept, and
-                        // the next save re-seals it into a signed v2 block.
+                        // 有效：直接使用。旧格式（v1、无完整性块）：接受，并在
+                        // 下次保存时重新封入带签名的 v2 块。
                         IntegrityStatus::Valid | IntegrityStatus::Legacy => {}
                         IntegrityStatus::Tampered => {
-                            // Main file failed verification. Try the backup
-                            // copy before giving up.
+                            // 主文件校验失败。放弃之前先试试备份副本。
                             let backup = backup_path_for(&path);
                             if let Ok(bbytes) = fs_read(&backup) {
                                 if let Ok(mut bstore) = serde_json::from_slice::<TaskStore>(&bbytes)
@@ -1183,7 +1169,7 @@ impl TaskTimeline {
         changed
     }
 
-    /// Whether any task still needs consecutive samples and descendant discovery.
+    /// 是否仍有任务需要连续采样与后代发现。
     pub fn active_count(&self) -> usize {
         self.store
             .tasks
@@ -1239,13 +1225,13 @@ impl TaskTimeline {
     }
 
     fn current_power(&self) -> PowerStatus {
-        // The latest hardware readings are retained in `previous_power` only
-        // in compressed form; full current values are updated by `observe`.
+        // 最新的硬件读数只以压缩形式保留在 `previous_power` 中；完整的当前值
+        // 由 `observe` 更新。
         self.latest_power.clone()
     }
 
-    /// Returns the retained points whose `at` lies in the inclusive range.
-    /// Tasks without any point in the range are omitted from both maps.
+    /// 返回 `at` 落在该闭区间内的已保留数据点。两个映射中都会省略在区间内
+    /// 没有任何点的任务。
     pub fn series(&self, start_ms: i64, end_ms: i64) -> TaskSeriesView {
         fn in_range(
             samples: &[TaskResourceSample],
@@ -1336,7 +1322,7 @@ impl TaskTimeline {
         id
     }
 
-    /// Attaches one verified process instance to an active task.
+    /// 把一个已核实的进程实例挂接到某个活跃任务。
     pub fn attach(&mut self, task_id: u64, process: ProcessInstance, now: i64) -> bool {
         let Some(task) = self.active_task_mut(task_id) else {
             return false;
@@ -1365,7 +1351,7 @@ impl TaskTimeline {
         true
     }
 
-    /// Opens the next phase, closing the preceding open phase at `now`.
+    /// 开启下一个阶段，并在 `now` 时刻结束前一未闭合的阶段。
     pub fn next_phase(
         &mut self,
         task_id: u64,
@@ -1432,10 +1418,9 @@ impl TaskTimeline {
             .find(|task| task.id == id && task.status == TaskStatus::Active)
     }
 
-    /// Attributes file changes from the service's kernel trace to the active
-    /// task processes that own those PIDs in the current snapshot. Events for
-    /// a PID absent from the snapshot are dropped so a reused PID cannot adopt
-    /// another program's files.
+    /// 把特权服务内核跟踪中的文件变更归因到当前快照中拥有那些 PID 的活跃任务
+    /// 进程。快照中不存在的 PID 的事件会被丢弃，避免复用的 PID 收揽其他程序的
+    /// 文件。
     pub fn observe_file_events(
         &mut self,
         snapshot: &Snapshot,
@@ -1498,9 +1483,8 @@ impl TaskTimeline {
         }
     }
 
-    /// Applies one fresh native snapshot. The caller must invoke this after
-    /// power and disk/network enrichment but before moving the snapshot to
-    /// the UI thread.
+    /// 应用一个新的原生快照。调用方必须在电源与磁盘/网络信息补全之后、把快照
+    /// 移到 UI 线程之前调用本方法。
     pub fn observe(&mut self, snapshot: &Snapshot) {
         let now = snapshot.timestamp;
         let retained_start = now.saturating_sub(COMPLETED_RETENTION_MS);
@@ -1630,9 +1614,8 @@ impl TaskTimeline {
             let power_energy = self.integrate_machine_power(snapshot, ms);
             for index in &active {
                 let task = &mut self.store.tasks[*index];
-                // A task or a newly attached member does not own the part of
-                // the interval before it existed. The next complete interval
-                // is its first counted one.
+                // 任务或新挂接的成员不拥有它存在之前那部分区间。下一个完整区间
+                // 才是它第一个被计数的区间。
                 if task.started_at > interval_started {
                     continue;
                 }
@@ -1649,8 +1632,8 @@ impl TaskTimeline {
                 let mut task_disk = None;
                 let mut task_network = None;
                 let mut allocations: Vec<(usize, u64, f64)> = Vec::new();
-                // Process points are collected while the tracked processes
-                // are mutably borrowed, then appended to their curves.
+                // 进程数据点在被跟踪进程被可变借用时收集，然后再追加到各自的
+                // 曲线中。
                 let mut process_points: Vec<(usize, u32, i64, TaskResourceSample)> = Vec::new();
                 for (process_index, tracked) in task.processes.iter_mut().enumerate() {
                     let key = ProcessInstance {
@@ -1660,8 +1643,8 @@ impl TaskTimeline {
                     let Some(row) = snapshot.processes.iter().find(|row| {
                         row.pid == tracked.pid && row.create_time.raw() == tracked.create_time
                     }) else {
-                        // An absent instance has no current memory/GPU-memory
-                        // reading and no interval point at all.
+                        // 已不存在的实例没有当前内存/GPU 显存读数，也根本不产生
+                        // 区间数据点。
                         continue;
                     };
                     if tracked.name.is_empty() {
@@ -1906,8 +1889,8 @@ impl TaskTimeline {
         };
     }
 
-    /// Integrates measured power with the trapezoid rule. A missing reading on
-    /// either side skips that domain instead of treating it as zero.
+    /// 用梯形法则对实测功率做积分。任一端缺少读数时跳过该能耗域，而不是按
+    /// 零处理。
     fn integrate_machine_power(&mut self, snapshot: &Snapshot, ms: i64) -> MachineEnergy {
         let seconds = ms as f64 / 1000.0;
         let gpu_readings: Vec<f64> = snapshot
@@ -1947,8 +1930,7 @@ impl TaskTimeline {
             }
             if let (Some(before), Some(after)) = (previous.battery_rate_mw, current.battery_rate_mw)
             {
-                // Only discharge is counted; charging and full/idle do not
-                // subtract from energy already drawn by the computer.
+                // 只计放电；充电与充满/空闲不从计算机已消耗的能量中扣减。
                 let before = (-before).max(0) as f64;
                 let after = (-after).max(0) as f64;
                 let joules = (before + after) * 0.5 * seconds;
@@ -2172,9 +2154,8 @@ impl TaskTimeline {
             if self.store.tasks[index].status != TaskStatus::Active {
                 continue;
             }
-            // Deep process trees need several passes. The bound also limits
-            // pathological parent loops; only a parent instance already in
-            // the task and present in this snapshot can introduce a child.
+            // 深层进程树需要多轮遍历。这个上限也用于限制病态的父进程环；
+            // 只有已在任务中且存在于本快照的父实例才能引入子进程。
             for _ in 0..32 {
                 let known: HashSet<(u32, i64)> = self.store.tasks[index]
                     .processes
@@ -2567,9 +2548,8 @@ impl TaskTimeline {
     }
 }
 
-/// Keeps only verified creation times. Pending or unknown identities cannot be
-/// used as roots or lineage links.
-/// Keeps a task's file list bounded by dropping its oldest change.
+/// 只保留已核实创建时间的身份。待定或未知的身份不能用作根实例或进程链链接。
+/// 通过丢弃最旧的变更，把任务的文件列表保持在数量上限内。
 fn trim_task_file_events(task: &mut TaskRecord) {
     loop {
         let total: usize = task
@@ -2601,8 +2581,8 @@ fn verified_key(pid: u32, create_time: i64) -> Option<ProcessInstance> {
     (pid > 4 && create_time > 0).then_some(ProcessInstance { pid, create_time })
 }
 
-/// Total battery power is unknown unless every present battery reports it.
-/// A missing battery is not a zero-watt battery.
+/// 只有当每一块在位电池都报出功率时，总电池功率才可知。缺一块电池绝不
+/// 等于零瓦电池。
 fn battery_rate_mw(snapshot: &Snapshot) -> Option<i32> {
     if snapshot.hardware.batteries.is_empty()
         || snapshot
@@ -2633,9 +2613,8 @@ fn add_optional_f64(total: &mut Option<f64>, value: Option<f64>) {
     }
 }
 
-/// Appends one point and keeps the curve bounded. Once over the limit, the
-/// older prefix is pairwise averaged while the newest `recent` raw points
-/// are preserved verbatim.
+/// 追加一个数据点并把曲线保持在数量上限内。超出上限后，较早的前缀按两两
+/// 平均合并，而最新的 `recent` 个原始点原样保留。
 fn push_bounded_sample(
     samples: &mut Vec<TaskResourceSample>,
     sample: TaskResourceSample,
@@ -2662,8 +2641,8 @@ fn decimate_samples(
     let mut index = 0;
     while index + 1 < old_len {
         if samples[index + 1].gap_before {
-            // Keep both sides of a real observation gap instead of averaging
-            // them into a point that visually closes the break.
+            // 保留真实观测间隙两侧的点，而不是把它们平均成一个在视觉上
+            // 弥合断裂的数据点。
             merged.push(samples[index].clone());
             index += 1;
         } else {
@@ -2671,15 +2650,14 @@ fn decimate_samples(
             index += 2;
         }
     }
-    // An unpaired oldest point is kept rather than dropped.
+    // 落单的最旧数据点保留而非丢弃。
     if index < old_len {
         merged.push(samples[index].clone());
     }
     merged.extend_from_slice(&samples[old_len..]);
     if merged.len() > max_points {
-        // Pathological records full of gaps cannot pair across the breaks.
-        // Drop the oldest already-merged prefix first; recent raw points and
-        // every gap marker that remains are preserved.
+        // 满是间隙的病态记录无法跨断裂配对。先丢掉已合并的最旧前缀；
+        // 近期的原始点和其余每个间隙标记都保留。
         let remove = merged.len() - max_points;
         merged.drain(..remove);
     }
@@ -2703,7 +2681,7 @@ fn merge_optional_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 fn merge_optional_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(a), Some(b)) => {
-            // Round half up without overflowing either input.
+            // 四舍五入，且不让任一输入溢出。
             let sum = a as u128 + b as u128;
             Some(sum.div_ceil(2) as u64)
         }
@@ -2865,13 +2843,12 @@ fn fs_read(path: &Path) -> io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-/// Detects an auto-created placeholder task that never captured any process.
+/// 识别自动创建、从未捕获任何进程的占位任务。
 ///
-/// Earlier builds could emit a burst of "任务 N" tasks at the same instant
-/// (started == ended, no processes attached). They carry no usage data and
-/// only clutter the timeline, so they are dropped on load. A task with a
-/// real title, any process, or a non-zero duration is kept untouched — this
-/// must not remove a user's manual task that happens to be empty.
+/// 早期版本可能在同一时刻生成一批“任务 N”（开始时间等于结束时间、未挂接任何
+/// 进程）。它们不携带任何使用数据，只会扰乱时间线，因此在加载时丢弃。带真实
+/// 标题、挂有进程或时长非零的任务原样保留——绝不能删掉恰好为空的用户手动
+/// 任务。
 fn is_empty_placeholder(task: &TaskRecord) -> bool {
     let zero_duration = match task.ended_at {
         Some(ended) => ended <= task.started_at,
@@ -2888,12 +2865,12 @@ fn is_empty_placeholder(task: &TaskRecord) -> bool {
     zero_duration && no_processes && auto_title
 }
 
-/// Where the DPAPI-sealed ed25519 signing key lives, beside the task file.
+/// 用 DPAPI 封装的 ed25519 签名密钥的存放位置，与任务文件同目录。
 fn key_path_for(task_path: &Path) -> PathBuf {
     task_path.with_extension("key")
 }
 
-/// The rollback snapshot of the previous good task file.
+/// 上一份完好任务文件的回滚快照。
 fn backup_path_for(task_path: &Path) -> PathBuf {
     task_path.with_extension("json.bak")
 }
@@ -3003,7 +2980,7 @@ mod tests {
         assert!(task.energy.estimated_cpu_joules > 0.0);
         assert!(task.energy.observed_cpu_joules > 0.0);
 
-        // A different process reusing the parent PID must not adopt a child.
+        // 复用父 PID 的另一个进程绝不能收揽该子进程。
         timeline.end(id, 3000);
         let id2 = timeline.start(None, "任务", "阶段", TaskKind::Manual, vec![], 3000);
         timeline.attach(id2, ProcessInstance::new(100, 9000).unwrap(), 3000);
@@ -3042,7 +3019,7 @@ mod tests {
         assert_eq!(events[0].path, r"C:\Work\main.rs");
         assert_eq!(events[1].kind, TaskFileKind::Delete);
 
-        // A reused PID with another creation time must not inherit changes.
+        // 复用的 PID 若创建时间不同，绝不能继承此前的变更。
         let reused = snapshot(3000, vec![row(100, 10, 9000, 0)], 40.0);
         timeline.observe_file_events(
             &reused,
@@ -3050,7 +3027,7 @@ mod tests {
         );
         assert_eq!(timeline.task_mut(id).processes[0].file_events.len(), 2);
 
-        // Repeated changes are capped per process, keeping the newest entries.
+        // 频繁变更按每个进程设上限，保留最新的条目。
         let mut burst = Vec::new();
         for index in 0..(MAX_FILE_EVENTS_PER_PROCESS + 20) {
             burst.push((
@@ -3068,7 +3045,7 @@ mod tests {
             format!(r"C:\Work\file-{}.rs", MAX_FILE_EVENTS_PER_PROCESS + 19)
         );
 
-        // Older task files without fileEvents still deserialize.
+        // 没有 fileEvents 字段的旧任务文件仍能反序列化。
         let legacy: TrackedProcess = serde_json::from_str(
             r#"{"pid":100,"createTime":1000,"name":"p100.exe","firstSeen":1000,"lastSeen":2000}"#,
         )
@@ -3371,7 +3348,7 @@ mod tests {
         assert_eq!(process_point.disk_bytes_per_second, Some(400.0));
         assert_eq!(process_point.network_bytes_per_second, Some(750.0));
 
-        // Power integration needs a reading on both sides of an interval.
+        // 功率积分需要区间两端都有读数。
         let mut third = row(100, 10, 1000, 3000);
         third.gpu = 25.0;
         let mut third_snapshot = snapshot(3000, vec![third], 80.0);
@@ -3409,8 +3386,8 @@ mod tests {
         let id = timeline.start(None, "任务", "阶段", TaskKind::Manual, vec![process], 0);
         timeline.observe(&snapshot(1000, vec![row(100, 10, 1000, 0)], 40.0));
         timeline.observe(&snapshot(2000, vec![row(100, 10, 1000, 1000)], 60.0));
-        // This task does not own the interval ending at 3000, so no point is
-        // generated for it yet and it stays out of both maps.
+        // 该任务不拥有结束于 3000 的那个区间，因此还不会为它生成数据点，
+        // 它也不进入两个映射。
         let other = timeline.start(None, "新任务", "阶段", TaskKind::Manual, vec![], 2500);
         timeline.observe(&snapshot(3000, vec![row(100, 10, 1000, 2000)], 80.0));
 
@@ -3446,13 +3423,13 @@ mod tests {
             .collect();
         samples[0].cpu_percent = None;
         samples[1].cpu_percent = Some(1.0);
-        // Both memory values are known and average with rounding.
+        // 两个内存值都已知，按四舍五入取平均。
         decimate_samples(&mut samples, 8, 4);
         assert_eq!(samples.len(), 7);
         assert_eq!(samples[0].at, 0);
         assert_eq!(samples[0].cpu_percent, None);
         assert_eq!(samples[0].memory_bytes, Some(5));
-        // The four newest points were not merged.
+        // 最新的四个点没有被合并。
         let recent: Vec<i64> = samples[samples.len() - 4..]
             .iter()
             .map(|point| point.at)
@@ -3518,9 +3495,9 @@ mod tests {
         timeline.save_now().unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        // Saves always write the signed v2 layout now.
+        // 保存现在总是写出带签名的 v2 布局。
         assert_eq!(raw["version"], 2);
-        // A fresh save carries a signed integrity block.
+        // 新保存的内容带有带签名的完整性块。
         assert!(raw["integrity"]["hash"].as_str().unwrap().len() == 64);
         assert!(!raw["integrity"]["signature"].as_str().unwrap().is_empty());
         assert!(raw["machineSamples"].as_array().unwrap().len() == 1);
@@ -3556,10 +3533,9 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tasks.json");
-        // A hand-written v1 file with no integrity block, like the ones
-        // existing users already have on disk. Timestamps are recent so the
-        // load-time prune (completed tasks older than 30 days are dropped)
-        // does not remove the fixture task.
+        // 一份手写的、没有完整性块的 v1 文件，和已有用户磁盘上的那些一样。
+        // 时间戳取成近期值，让加载时的剪除（丢弃超过 30 天的已完成任务）
+        // 不会删掉这个测试夹具任务。
         let now = now_ms();
         std::fs::write(
             &path,
@@ -3579,13 +3555,13 @@ mod tests {
         )
         .unwrap();
 
-        // v1 must be accepted, not treated as corrupt.
+        // v1 必须被接受，而不是当作损坏。
         let mut timeline = TaskTimeline::load(path.clone());
         assert_eq!(timeline.store.tasks.len(), 1);
         assert_eq!(timeline.store.tasks[0].title, "old");
         assert!(timeline.store.integrity.is_none());
 
-        // Next save seals it into a signed v2 block.
+        // 下次保存时把它封入带签名的 v2 块。
         timeline.save_now().unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -3617,19 +3593,19 @@ mod tests {
         );
         timeline.observe(&snapshot(base, vec![row(200, 10, base, 0)], 40.0));
         timeline.save_now().unwrap();
-        // A second save snapshots the good main file into the .bak copy, so
-        // we have a rollback target before tampering.
+        // 第二次保存会把完好的主文件快照到 .bak 副本中，这样篡改前我们就有了
+        // 一个回滚目标。
         timeline.save_now().unwrap();
 
-        // Corrupt a task title in the main file. Its integrity block now
-        // no longer matches the (modified) content.
+        // 篡改主文件中的一个任务标题。它的完整性块从此与（被修改过的）内容
+        // 不再匹配。
         let mut raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         raw["tasks"][0]["title"] = serde_json::json!("被篡改的标题");
         std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
 
-        // Load must detect the mismatch and recover from the backup copy,
-        // which still holds the original (pre-tamper) title.
+        // 加载必须检测到不匹配，并从备份副本恢复——那里仍保存着篡改前的
+        // 原始标题。
         let loaded = TaskTimeline::load(path.clone());
         let recovered = loaded
             .store
@@ -3651,8 +3627,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tasks.json");
         let now = now_ms();
-        // Two placeholder tasks ("任务 5"/"任务 6", zero duration, no
-        // processes) plus one real task that must survive.
+        // 两个占位任务（“任务 5”/“任务 6”，零时长、无进程）外加一个必须保留的
+        // 真实任务。
         std::fs::write(
             &path,
             serde_json::to_vec_pretty(&serde_json::json!({

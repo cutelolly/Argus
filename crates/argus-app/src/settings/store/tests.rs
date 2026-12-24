@@ -1,5 +1,5 @@
-//! Saves made off the interface thread: order, saves from older copies, and
-//! what is still unsaved as the process ends.
+//! 在界面线程之外发起的保存：先后次序、来自旧副本的保存，以及进程结束时
+//! 仍未保存的内容。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -28,8 +28,8 @@ fn on_disk(path: &Path) -> Settings {
     SettingsStore::load(path.to_path_buf()).get()
 }
 
-/// An `update` that stops after copying the settings, until released:
-/// stands for a save that takes long to reach the disk.
+/// 一个在复制完设置后就停住、直到被释放才继续的 `update`：模拟一次写入磁盘
+/// 耗时很久的保存。
 fn held_update(
     store: &Arc<SettingsStore>,
     f: impl FnOnce(&mut Settings) + Send + 'static,
@@ -73,15 +73,15 @@ fn saves_run_in_any_order_end_with_the_later_change() {
     let store = SettingsStore::load(path.clone());
     let first = store.change(|s| s.theme = Theme::Light);
     let second = store.change(|s| s.theme = Theme::Dark);
-    // The later save runs first and writes both changes; the earlier one
-    // then finds the file holding it and writes nothing older.
+    // 较晚的保存先执行，写入了两处改动；较早那次随后发现文件已经是自己的
+    // 内容，不再写入更旧的内容。
     store.save(&second).unwrap();
     std::fs::remove_file(&path).unwrap();
     store.save(&first).unwrap();
     assert!(!path.exists());
     store.save(&second).unwrap();
     assert!(!path.exists());
-    // In order, the last write holds the last change too.
+    // 按顺序执行时，最后一次写入也包含最后的改动。
     let third = store.change(|s| s.theme = Theme::Light);
     let fourth = store.change(|s| s.onboarding = 3);
     store.save(&third).unwrap();
@@ -96,8 +96,8 @@ fn a_save_from_an_older_copy_keeps_changes_made_meanwhile() {
     let directory = scratch();
     let path = directory.join("settings.json");
     let store = Arc::new(SettingsStore::load(path.clone()));
-    // A background command's save copies the settings, then the interface
-    // changes another one, and the same one, before that save is done.
+    // 后台命令的保存复制了设置副本，随后界面在该保存完成前又改动了另一处，
+    // 以及同一处。
     let (release, saver) = held_update(&store, |s| {
         s.close_to_tray = false;
         s.onboarding = 1;
@@ -112,7 +112,7 @@ fn a_save_from_an_older_copy_keeps_changes_made_meanwhile() {
         (Theme::Light, 2, false)
     );
     assert_eq!(returned.theme, Theme::Light);
-    // The file got the older copy; the changes' own saves follow it.
+    // 文件拿到的是旧副本；这些改动自己的保存随后跟进。
     assert_eq!(on_disk(&path).theme, Theme::System);
     store.save(&theme).unwrap();
     store.save(&onboarding).unwrap();
@@ -153,7 +153,7 @@ fn changes_do_not_wait_for_a_save_in_progress() {
 #[test]
 fn a_failed_save_keeps_the_change_for_the_next_save() {
     let directory = scratch();
-    // A folder where the file should be: every write fails.
+    // 在文件应在的位置放一个文件夹：每次写入都失败。
     let blocked = directory.join("blocked");
     std::fs::create_dir(&blocked).unwrap();
     let store = SettingsStore::holding(blocked.clone(), Settings::default());
@@ -161,7 +161,7 @@ fn a_failed_save_keeps_the_change_for_the_next_save() {
     assert!(store.save(&unsaved).is_err());
     assert_eq!(store.get().theme, Theme::Light);
     assert!(store.flush().is_err());
-    // Once the file can be written, the next save takes the change along.
+    // 文件可写入后，下一次保存把这个改动一并带上。
     std::fs::remove_dir(&blocked).unwrap();
     store.update(|s| s.onboarding = 1).unwrap();
     let saved = on_disk(&blocked);
@@ -175,11 +175,11 @@ fn flushing_at_exit_writes_what_is_unsaved_after_a_save_in_progress() {
     let directory = scratch();
     let path = directory.join("settings.json");
     let store = Arc::new(SettingsStore::load(path.clone()));
-    // Nothing changed: nothing written.
+    // 没有改动：不写入任何内容。
     store.flush().unwrap();
     assert!(!path.exists());
-    // A save in progress and a change whose own save never ran (the
-    // process ends first): the flush waits for the one and writes the other.
+    // 一次正在进行的保存，以及一个自身保存从未执行的改动（进程先结束）：
+    // flush 等前者完成，并写入后者。
     let (release, saver) = held_update(&store, |s| s.onboarding = 1);
     let _never_saved = store.change(|s| s.theme = Theme::Light);
     let flusher = std::thread::spawn({
@@ -196,8 +196,8 @@ fn flushing_at_exit_writes_what_is_unsaved_after_a_save_in_progress() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// Opens `path` the way a backup or sync program may hold it: shared with
-/// no one, so that it can be neither read nor replaced until closed.
+/// 像备份或同步程序可能占用文件那样打开 `path`：不与任何人共享，直到关闭前
+/// 既不能读也不能替换。
 #[cfg(windows)]
 fn held_open(path: &Path) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
@@ -208,10 +208,9 @@ fn held_open(path: &Path) -> std::fs::File {
         .unwrap()
 }
 
-/// Another program holds the file through the whole start: the settings are
-/// the defaults, and no save of this run writes over the file, not even once
-/// it is free. Each fails with the error the start met; a change made in
-/// memory stays there for the run.
+/// 另一个程序在整个启动期间占用该文件：设置保持默认值，本次运行的任何保存
+/// 都不写入该文件，即使它随后已释放。每次保存都以启动时遇到的那个错误失败；
+/// 内存中所做的改动在本次运行内保留。
 #[cfg(windows)]
 #[test]
 fn a_file_unread_at_start_is_not_written_in_that_run() {
@@ -239,7 +238,7 @@ fn a_file_unread_at_start_is_not_written_in_that_run() {
     for held in [Some(held), None] {
         refused(store.update(|s| s.onboarding = 1).map(drop));
         refused(store.save(&theme));
-        // As the process ends.
+        // 模拟进程结束。
         refused(store.flush());
         drop(held);
     }
@@ -247,13 +246,13 @@ fn a_file_unread_at_start_is_not_written_in_that_run() {
     assert_eq!((now.onboarding, now.theme), (0, Theme::Dark));
     assert!(!now.whats_new);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    // No temporary file is left behind.
+    // 不留任何临时文件。
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// A file held for a moment at start is read once it is free: the settings
-/// are the saved ones, and saves write as always.
+/// 启动时被短暂占用的文件在释放后能被读取：设置为已保存的内容，保存照常
+/// 写入。
 #[cfg(windows)]
 #[test]
 fn a_file_held_for_a_moment_at_start_is_read() {
@@ -274,10 +273,9 @@ fn a_file_held_for_a_moment_at_start_is_read() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// How long the start tries the file again, by a clock that does not wait:
-/// a file another program holds for ten seconds is read by a start without
-/// a window (`--hidden`), and given up by one that shows its window, each
-/// after its own patience. A file that is not there is not waited for.
+/// 启动按一只并不真的等待的钟重试文件多久：被其他程序占用十秒的文件，无窗口
+/// 启动（`--hidden`）会读到，显示窗口的启动则放弃，各自有自己的耐心。文件
+/// 不存在时不等待。
 #[test]
 fn a_start_without_a_window_waits_longer_for_a_held_file() {
     let path = std::env::temp_dir().join("argus-settings-never-written.json");
@@ -325,9 +323,8 @@ fn a_start_without_a_window_waits_longer_for_a_held_file() {
     assert!(missing.unwrap().is_none());
 }
 
-/// A file that is not there, or one that does not read as settings (kept
-/// aside as `settings.json.bad`), holds nothing to keep: saves write over it
-/// at once.
+/// 文件不存在，或读出来不是设置（已作为 `settings.json.bad` 保留一旁）时，
+/// 没有需要保留的内容：保存会立即写入。
 #[test]
 fn only_a_file_that_cannot_be_read_is_left_unwritten() {
     let directory = scratch();

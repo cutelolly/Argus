@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Hardware identifiers and display name of a selectable graphics adapter.
+/// 一个可选图形适配器的硬件标识与显示名称。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectedAdapter {
@@ -15,8 +15,8 @@ pub struct SelectedAdapter {
 }
 
 impl SelectedAdapter {
-    /// Finds the matching adapter among `candidates`: exact PCI address and
-    /// device IDs first, then unique device IDs when moved to another slot.
+    /// 在 `candidates` 中找到匹配的适配器：先按精确的 PCI 地址和设备 ID，
+    /// 若适配器换到了其他插槽，则按唯一的设备 ID。
     pub fn select(&self, candidates: &[Self]) -> Option<usize> {
         if let Some(pci) = self.pci {
             if let Some(sub_sys_id) = self.sub_sys_id
@@ -56,8 +56,8 @@ impl SelectedAdapter {
     }
 }
 
-/// 1-based ordinal for each adapter whose `name` appears more than once among
-/// `adapters`, or `None` when its `name` is unique.
+/// 为每个在 `adapters` 中 `name` 出现多次的适配器给出从 1 开始的序号；
+/// `name` 唯一时为 `None`。
 pub fn adapter_ordinals(adapters: &[SelectedAdapter]) -> Vec<Option<usize>> {
     let mut totals = std::collections::HashMap::<&str, usize>::new();
     for adapter in adapters {
@@ -78,13 +78,13 @@ pub fn adapter_ordinals(adapters: &[SelectedAdapter]) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// Which graphics adapter draws the interface while hardware acceleration is on.
+/// 硬件加速开启时由哪个图形适配器绘制界面。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum GraphicsAdapter {
-    /// Follow the system's adapter order (including Windows Graphics Settings).
+    /// 遵循系统的适配器顺序（包括 Windows 图形设置）。
     #[default]
     Auto,
-    /// A specific hardware adapter.
+    /// 指定的硬件适配器。
     Adapter(SelectedAdapter),
 }
 

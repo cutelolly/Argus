@@ -1,5 +1,5 @@
 use std::sync::Arc;
-/// An application subscriber supplied by the host.
+/// 由宿主提供的应用订阅者。
 pub struct Channel<T>(Arc<dyn Fn(T) -> anyhow::Result<()> + Send + Sync>);
 impl<T> Clone for Channel<T> {
     fn clone(&self) -> Self {
