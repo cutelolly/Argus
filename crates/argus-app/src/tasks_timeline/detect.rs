@@ -29,6 +29,9 @@ const BUILT_IN_EXECUTABLES: &[&str] = &[
     "lmstudio.exe",
     "msty.exe",
     "ollama app.exe",
+    "opencode-cli.exe",
+    "opencode-desktop.exe",
+    "opencode-pty.exe",
     "qwen.exe",
     "trae.exe",
     "trae cn.exe",
@@ -44,6 +47,7 @@ const CODING_EXECUTABLES: &[&str] = &[
     "copilot.exe",
     "cursor.exe",
     "kiro.exe",
+    "opencode-desktop.exe",
     "trae.exe",
     "trae cn.exe",
     "trae-cn.exe",
@@ -128,6 +132,7 @@ fn normalize_path(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks_timeline::TaskCategory;
     use argus_core::ProcessBirthMs;
 
     fn row(name: &str, path: Option<&str>) -> ProcessRow {
@@ -146,6 +151,15 @@ mod tests {
         assert!(!built_in_ai(&row("chrome.exe", None)));
         assert!(!built_in_ai(&row("Code.exe", None)));
         assert!(!built_in_ai(&row("ollama.exe", None)));
+    }
+
+    #[test]
+    fn recognizes_opencode_desktop_cli_and_pty() {
+        assert!(built_in_ai(&row("opencode-desktop.exe", None)));
+        assert!(built_in_ai(&row("opencode-cli.exe", None)));
+        assert!(built_in_ai(&row("opencode-pty.exe", None)));
+        assert_eq!(category(&row("opencode-desktop.exe", None), false), TaskCategory::Coding);
+        assert_eq!(category(&row("opencode-cli.exe", None), false), TaskCategory::Conversation);
     }
 
     #[test]
