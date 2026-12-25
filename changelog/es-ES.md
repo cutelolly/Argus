@@ -11,6 +11,14 @@ Cambios visibles para el usuario en cada versión de Argus. La numeración sigue
 - **Columna «Aislado» en la página de procesos**: una nueva columna opcional «Aislado», equivalente a la columna «Aislado» del Administrador de tareas de Windows, indica si el proceso se ejecuta dentro de un espacio aislado AppContainer. Los procesos de aplicaciones empaquetadas siempre se ejecutan dentro del espacio aislado y muestran «Sí»; los procesos de escritorio normales muestran «No». Está oculta de forma predeterminada y se activa en el grupo «General» del cuadro de diálogo «Elegir columnas».
 - **Resumen de hardware plegable**: el «Resumen de la placa base» del centro de hardware ahora se puede plegar en una única fila compacta que muestra solo el icono, el título y un resumen de los nombres de los componentes. Vuelve a hacer clic para expandir y restaurar la lista completa de componentes.
 
+### Rendimiento
+
+- **Arranque más rápido**: los fragmentos de las curvas de tareas ahora se cargan mediante un único índice de directorio y se leen y verifican en paralelo por tarea, de modo que el bloqueo de carga de datos de tareas durante el arranque se reduce notablemente (medido en este equipo de unos 1,84 s a unos 0,49 s).
+
+### Correcciones
+
+- **Estilo de selección unificado en el tema amarillo de confort visual**: el elemento seleccionado en la lista de dispositivos izquierda de la página de rendimiento utiliza ahora el mismo fondo marrón beige cálido que la navegación izquierda de la página de ajustes, en lugar de casi blanco.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 La versión v0.9.2 añade marcas junto a los nombres de los procesos, la comprobación de firmas digitales, la vista «Distribución» en Procesos y el estilo «Curvas en dos filas» del monitor en la barra de tareas, y mejora el desplazamiento con la rueda del ratón y el panel táctil. Esta versión también reduce el riesgo de que el equipo se bloquee por completo al activar los sensores del kernel en algunas placas base, y corrige la posición del monitor en la barra de tareas en varias disposiciones de la barra. Si utiliza el servicio privilegiado o el acceso de IA, lea primero «Notas de actualización».

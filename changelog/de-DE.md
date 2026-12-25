@@ -11,6 +11,14 @@ Für Benutzer sichtbare Änderungen der einzelnen Argus-Versionen. Die Versionsn
 - **Spalte „Isoliert“ auf der Prozesseite**: Eine neue optionale Spalte „Isoliert“ entspricht der gleichnamigen Spalte des Windows Task-Managers und zeigt, ob ein Prozess in einer AppContainer-Sandbox läuft. Verpackte App-Prozesse laufen immer in der Sandbox und zeigen „Ja“; normale Desktop-Prozesse zeigen „Nein“. Die Spalte ist standardmäßig ausgeblendet und wird in der Gruppe „Allgemein“ des Dialogs „Spalten auswählen“ aktiviert.
 - **Einklappbare Hardware-Übersicht**: Die „Mainboard-Übersicht“ in der Hardware-Zentrale lässt sich nun in eine kompakte Zeile einklappen, die nur Symbol, Titel und eine Kurzfassung der Bauteilnamen zeigt. Zum Ausklappen und Wiederherstellen der vollständigen Bauteilliste erneut klicken.
 
+### Leistung
+
+- **Schnellerer Start**: Aufgabenkurven-Abschnitte werden jetzt über einen einzigen Verzeichnisindex geladen und je Aufgabe parallel gelesen und geprüft, sodass der Block beim Laden der Aufgabendaten während des Starts merklich kürzer wird (auf diesem Rechner von etwa 1,84 s auf etwa 0,49 s gemessen).
+
+### Fehlerbehebungen
+
+- **Einheitlicher Auswahlstil im augenschonenden Gelbthema**: Der ausgewählte Eintrag in der linken Geräteliste der Leistungsseite verwendet nun denselben warmen Beigebraun wie die linke Navigation der Einstellungsseite statt nahezu Weiß.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 Version v0.9.2 ergänzt Kennzeichen neben Prozessnamen, die Prüfung digitaler Signaturen, die Ansicht „Verteilung“ auf der Prozessseite und den Stil „Zweizeilige Kurven“ für die Taskleistenanzeige und verbessert das Scrollgefühl mit Mausrad und Touchpad. Außerdem senkt diese Version auf einigen Motherboards das Risiko, dass der gesamte Rechner nach dem Einschalten der Kernelsensoren einfriert, und korrigiert die Position der Taskleistenanzeige bei verschiedenen Taskleisten-Layouts. Wenn Sie den privilegierten Dienst oder den KI-Zugriff verwenden, lesen Sie zuerst „Hinweise zur Aktualisierung“.

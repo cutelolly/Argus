@@ -11,6 +11,14 @@ Her Argus sürümündeki kullanıcının görebileceği değişiklikler. Sürüm
 - **İşlemler sayfasındaki «Yalıtılmış» sütunu**: Windows Görev Yöneticisi'ndeki «Yalıtılmış» sütununa karşılık gelen yeni bir isteğe bağlı «Yalıtılmış» sütunu, işlemin bir AppContainer sanal alanında çalışıp çalışmadığını gösterir. Paketlenmiş uygulama işlemleri her zaman sanal alan içinde çalışır ve «Evet» gösterir; normal masaüstü işlemleri «Hayır» gösterir. Varsayılan olarak gizlidir ve «Sütunları seç» iletişim kutusundaki «Genel» grubundan etkinleştirilir.
 - **Katlanabilir donanım özeti**: Donanım merkezindeki «Anakart özeti», artık yalnızca simgeyi, başlığı ve bileşen adlarının bir özetini gösteren kompakt bir satıra katlanabilir. Tam bileşen listesini genişletip geri yüklemek için tekrar tıklayın.
 
+### Performans
+
+- **Daha hızlı başlatma**: görev eğrilerinin parçaları artık tek bir dizin indeksi oluşturulup her görev paralel olarak okunup doğrulanarak yükleniyor; böylece başlatma sırasında görev verilerinin yüklenmesine bağlı gecikme belirgin şekilde kısalıyor (bu makinede yaklaşık 1,84 sn'den yaklaşık 0,49 sn'ye ölçüldü).
+
+### Düzeltmeler
+
+- **Göz dostu sarı temasında seçili öğe stili tutarlı**: performans sayfasının solundaki aygıt listesinde seçili öğenin arka planı artık neredeyse beyaz yerine ayarlar sayfasının sol gezinmesiyle aynı sıcak bej-kahverengiyi kullanıyor.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 v0.9.2, işlem adlarının yanına işaretler, dijital imza doğrulaması, İşlemler sayfasına “Dağılım” görünümü ve görev çubuğu izleyicisine “İki satır eğri” stilini ekler; fare tekerleği ve dokunmatik yüzeyle kaydırma hissini de iyileştirir. Bu sürüm ayrıca bazı anakartlarda çekirdek sensörleri açıldıktan sonra tüm sistemin donma riskini azaltır ve çeşitli görev çubuğu düzenlerinde görev çubuğu izleyicisinin konumunu düzeltir. Ayrıcalıklı hizmeti veya yapay zekâ erişimini kullanıyorsanız önce “Yükseltme notları”nı okuyun.

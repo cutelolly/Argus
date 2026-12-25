@@ -1065,6 +1065,21 @@ mod tests {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
+    /// 注册测试用的窗口类，供同一测试进程内的各窗口线程共用。
+    fn register_test_window_class() {
+        static CLASS: OnceLock<()> = OnceLock::new();
+        CLASS.get_or_init(|| unsafe {
+            let hinstance = GetModuleHandleW(None).unwrap();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(test_wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: w!("ArgusTestAppWindow"),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+        });
+    }
+
     fn spawn_window_thread(
         desktop: usize,
         ex_style: WINDOW_EX_STYLE,
@@ -1073,17 +1088,8 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || unsafe {
             enter_isolated_desktop(desktop);
-            static CLASS: OnceLock<()> = OnceLock::new();
+            register_test_window_class();
             let hinstance = GetModuleHandleW(None).unwrap();
-            CLASS.get_or_init(|| {
-                let wc = WNDCLASSW {
-                    lpfnWndProc: Some(test_wndproc),
-                    hInstance: hinstance.into(),
-                    lpszClassName: w!("ArgusTestAppWindow"),
-                    ..Default::default()
-                };
-                let _ = RegisterClassW(&wc);
-            });
             let hwnd = CreateWindowExW(
                 ex_style,
                 w!("ArgusTestAppWindow"),
@@ -1911,6 +1917,7 @@ mod tests {
                 let (done_tx, done_rx) = mpsc::channel::<()>();
                 let join = std::thread::spawn(move || unsafe {
                     enter_isolated_desktop(desktop);
+                    register_test_window_class();
                     let hinstance = GetModuleHandleW(None).unwrap();
                     let hwnd = CreateWindowExW(
                         ex,

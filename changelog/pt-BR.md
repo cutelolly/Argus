@@ -11,6 +11,14 @@ Alterações visíveis para o usuário em cada versão do Argus. As versões seg
 - **Coluna «Isolado» na página de processos**: uma nova coluna opcional «Isolado», equivalente à coluna «Isolado» do Gerenciador de Tarefas do Windows, mostra se o processo é executado dentro de uma sandbox AppContainer. Processos de aplicativos empacotados sempre são executados na sandbox e mostram «Sim»; os processos comuns da área de trabalho mostram «Não». Ela fica oculta por padrão e pode ser ativada no grupo «Geral» da caixa de diálogo «Escolher colunas».
 - **Resumo de hardware recolhível**: o «Resumo da placa-mãe» do centro de hardware agora pode ser recolhido em uma única linha compacta, mostrando apenas o ícone, o título e um resumo dos nomes dos componentes. Clique novamente para expandir e restaurar a lista completa de componentes.
 
+### Desempenho
+
+- **Inicialização mais rápida**: os blocos das curvas de tarefas agora são carregados construindo um único índice de diretório e lendo e verificando cada tarefa em paralelo, então o bloqueio do carregamento dos dados das tarefas na inicialização fica bem mais curto (medido nesta máquina de cerca de 1,84 s para cerca de 0,49 s).
+
+### Correções
+
+- **Estilo consistente do item selecionado no tema Amarelo conforto visual**: o item selecionado na lista de dispositivos à esquerda da página de desempenho agora usa o mesmo fundo marrom-bege quente da navegação à esquerda da página de configurações, em vez de quase branco.
+
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
 A v0.9.2 adiciona marcas ao lado dos nomes dos processos, verificação de assinaturas digitais, a visualização “Distribuição” em Processos e o estilo “Curvas em duas linhas” no monitor da barra de tarefas, além de melhorar a rolagem com a roda do mouse e o touchpad. Esta versão também reduz o risco de o computador inteiro travar ao ativar os sensores do kernel em algumas placas-mãe e corrige a posição do monitor da barra de tarefas em vários layouts da barra de tarefas. Ao usar o serviço privilegiado ou o acesso de IA, leia primeiro as “Notas de atualização”.

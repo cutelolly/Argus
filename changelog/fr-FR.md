@@ -8,8 +8,16 @@ Modifications visibles par les utilisateurs dans chaque version d’Argus. Les n
 
 ### Nouvelles fonctionnalités
 
-- **Colonne « Isolé » dans la page des processus** : une nouvelle colonne facultative « Isolé », équivalente à la colonne « Isolé » du Gestionnaire des tâches Windows, indique si le processus s’exécute dans un bac à sable AppContainer. Les processus d’applications empaquetées s’exécutent toujours dans le bac à sable et affichent « Oui » ; les processus de bureau classiques affichent « Non ». Elle est masquée par défaut et s’active dans le groupe « Général » de la boîte de dialogue « Choisir les colonnes ».
-- **Aperçu matériel repliable** : l’« Aperçu de la carte mère » du centre matériel peut désormais être replié sur une seule ligne compacte n’affichant que l’icône, le titre et un résumé des noms des composants. Cliquez à nouveau pour déplier et restaurer la liste complète des composants.
+- **Colonne « Isolé » dans la page des processus**: une nouvelle colonne facultative « Isolé », équivalente à la colonne « Isolé » du Gestionnaire des tâches Windows, indique si le processus s’exécute dans un bac à sable AppContainer. Les processus d’applications empaquetées s’exécutent toujours dans le bac à sable et affichent « Oui » ; les processus de bureau classiques affichent « Non ». Elle est masquée par défaut et s’active dans le groupe « Général » de la boîte de dialogue « Choisir les colonnes ».
+- **Aperçu matériel repliable**: l’« Aperçu de la carte mère » du centre matériel peut désormais être replié sur une seule ligne compacte n’affichant que l’icône, le titre et un résumé des noms des composants. Cliquez à nouveau pour déplier et restaurer la liste complète des composants.
+
+### Performances
+
+- **Démarrage plus rapide**: les fragments des courbes des tâches sont désormais chargés en construisant un unique index de répertoire puis en lisant et en vérifiant chaque tâche en parallèle, ce qui raccourcit nettement le blocage du chargement des données de tâches au démarrage (mesuré sur cette machine d’environ 1,84 s à environ 0,49 s).
+
+### Corrections
+
+- **Style unifié de l’élément sélectionné dans le thème Jaune confort visuel**: l’élément sélectionné dans la liste des appareils à gauche de la page Performances utilise désormais le même fond brun beige chaud que la navigation gauche de la page des paramètres, au lieu de presque blanc.
 
 ## [0.9.2](https://github.com/Ray-lea/Argus/compare/v0.9.1...v0.9.2) - 2026-12-21
 
