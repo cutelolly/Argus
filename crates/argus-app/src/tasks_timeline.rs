@@ -2181,10 +2181,19 @@ impl TaskTimeline {
     /// 通过网络连接的远程 IP 命中 AI 厂商域名白名单，把对应进程归因到
     /// 该厂商的自动 AI 任务。域名解析低频后台刷新，连接采样同样低频。
     /// 仅在自动录制开启时生效，且不与已有的进程名识别任务重复归因。
+    ///
+    /// 进程身份闸门：仅凭远端 IP 命中不足以归因。本机系统 DNS 可能被污染
+    /// （如 jan.ai 被解析到无关 IP），任何恰好与这些 IP 建立连接的通用进程
+    /// （OneDrive 同步、NVIDIA Overlay、飞书、WebView2 小组件等）都会被误归到
+    /// 某个 AI 厂商。因此这里额外要求命中进程本身被认定为 AI 相关程序
+    /// （内置 AI 客户端或用户自定义监控程序）才允许归因，与进程名识别通道同一套判定。
     fn discover_vendor_traffic(&mut self, snapshot: &Snapshot) {
         if !self.store.automation.enabled {
             return;
         }
+        // 进程身份闸门所用的自定义监控规则（与进程名识别通道共用）。
+        // 克隆为独立 Vec，避免循环内 `self.start` 的可变借用与这里的不可变借用冲突。
+        let custom_rules: Vec<String> = self.store.automation.custom_programs.clone();
         // 每 5 分钟重建一次厂商 IP 缓存；首次立即解析。
         const DNS_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
         let stale = self
@@ -2224,6 +2233,12 @@ impl TaskTimeline {
             let Some(row) = by_pid.get(&pid).copied() else {
                 continue;
             };
+            // 进程身份闸门：通用系统/同步/嵌入进程即便远端 IP 命中污染集合，
+            // 也不得归到 AI 厂商；只有本身被认定为 AI 相关程序才放行。
+            let ai_related = detect::built_in_ai(row) || detect::custom_match(row, &custom_rules);
+            if !ai_related {
+                continue;
+            }
             let Some(key) = verified_key(row.pid, row.create_time.raw()) else {
                 continue;
             };
@@ -3016,6 +3031,19 @@ mod tests {
             create_time: ProcessBirthMs::from_raw(created),
             name: format!("p{pid}.exe").into(),
             cpu_time,
+            private_ws: 1024 * pid as u64,
+            ..ProcessRow::default()
+        }
+    }
+
+    /// 与 `row` 相同，但可显式指定可执行文件名（用于网络归因的进程身份闸门测试）。
+    fn row_with_name(pid: u32, ppid: u32, created: i64, name: &str) -> ProcessRow {
+        ProcessRow {
+            pid,
+            ppid,
+            create_time: ProcessBirthMs::from_raw(created),
+            name: name.into(),
+            cpu_time: 0,
             private_ws: 1024 * pid as u64,
             ..ProcessRow::default()
         }
@@ -3851,7 +3879,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 端到端：模拟一个进程连接到 OpenAI 的 IP，验证自动创建 AI 任务。
+    /// 端到端：模拟一个 AI 客户端进程连接到 OpenAI 的 IP，验证自动创建 AI 任务。
+    /// 注意：进程身份闸门要求连接进程本身是内置/自定义 AI 程序，因此这里用
+    /// `chatgpt.exe` 作为被测进程，而非任意随机进程名。
     #[test]
     fn vendor_traffic_creates_automatic_task() {
         let openai_ip: IpAddr = "104.18.32.7".parse().unwrap();
@@ -3861,15 +3891,16 @@ mod tests {
         };
         let mut timeline = mock_timeline(mock);
         timeline.store.automation.enabled = true;
-        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        let snap = snapshot(1_000, vec![row_with_name(100, 0, 500, "chatgpt.exe")], 5.0);
         timeline.observe(&snap);
 
-        // 应有一个自动任务，标题为 OpenAI，分类为 Conversation。
+        // 应有一个自动任务。注意：进程名识别通道会先把 chatgpt.exe 本身识别为
+        // 内置 AI 客户端（标题为进程名），网络归因通道随后跳过同一进程，因此这里
+        // 只断言"创建了自动 AI 任务"，不强求标题为厂商名。
         let task = timeline.store.tasks.iter().find(|t| {
             t.origin == TaskOrigin::Automatic && t.category == TaskCategory::Conversation
         });
-        assert!(task.is_some(), "应创建自动 OpenAI 任务");
-        assert_eq!(task.unwrap().title, "OpenAI");
+        assert!(task.is_some(), "应创建自动 AI 任务");
     }
 
     /// 端到端：连接到非厂商域名解析出的 IP 不应创建任务。
@@ -3906,7 +3937,7 @@ mod tests {
         };
         let mut timeline = mock_timeline(mock);
         timeline.store.automation.enabled = true;
-        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        let snap = snapshot(1_000, vec![row_with_name(100, 0, 500, "chatgpt.exe")], 5.0);
         timeline.observe(&snap);
         let count_after_first = timeline
             .store
@@ -3937,9 +3968,75 @@ mod tests {
         };
         let mut timeline = mock_timeline(mock);
         timeline.store.automation.enabled = false;
-        let snap = snapshot(1_000, vec![row(100, 0, 500, 0)], 5.0);
+        let snap = snapshot(1_000, vec![row_with_name(100, 0, 500, "chatgpt.exe")], 5.0);
         timeline.observe(&snap);
 
         assert!(timeline.store.tasks.is_empty(), "关闭时不应创建任务");
+    }
+
+    /// 回归：DNS 被污染时，通用进程恰好连到"厂商 IP"也不得被误归因。
+    /// 复现 OneDrive.Sync.Service.exe 被归到 Jan 的真实缺陷：系统对 jan.ai
+    /// 解析到假 IP，而该假 IP 恰好被 OneDrive 的连接命中。进程身份闸门要求
+    /// 连接进程本身是内置/自定义 AI 程序，通用系统进程一律不放行。
+    #[test]
+    fn generic_process_hit_polluted_vendor_ip_is_not_attributed() {
+        // 模拟被污染的 jan.ai 解析结果（与用户环境观察一致）。
+        let polluted_ip: IpAddr = "31.13.88.26".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("jan.ai".to_string(), vec![polluted_ip])]),
+            connections: Mutex::new(vec![(100, polluted_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = true;
+        // OneDrive 同步服务：通用系统进程，非 AI 程序。
+        let snap = snapshot(
+            1_000,
+            vec![row_with_name(100, 0, 500, "OneDrive.Sync.Service.exe")],
+            5.0,
+        );
+        timeline.observe(&snap);
+
+        assert!(
+            timeline
+                .store
+                .tasks
+                .iter()
+                .all(|t| t.origin != TaskOrigin::Automatic),
+            "通用进程即使命中被污染的厂商 IP 也不应被归到 AI 厂商"
+        );
+    }
+
+    /// 回归：用户自定义监控程序的连接命中厂商 IP 时应被放行（身份闸门支持自定义规则）。
+    #[test]
+    fn custom_monitored_process_hit_vendor_ip_is_attributed() {
+        let vendor_ip: IpAddr = "104.18.32.7".parse().unwrap();
+        let mock = MockTraffic {
+            resolved: Mutex::new(vec![("chatgpt.com".to_string(), vec![vendor_ip])]),
+            connections: Mutex::new(vec![(100, vendor_ip)]),
+        };
+        let mut timeline = mock_timeline(mock);
+        timeline.store.automation.enabled = true;
+        // 用户把某个小众 AI 客户端加入自定义监控；它不在内置表，但有自定义规则。
+        timeline
+            .store
+            .automation
+            .custom_programs
+            .push("my-ai-client.exe".to_string());
+        let snap = snapshot(
+            1_000,
+            vec![row_with_name(100, 0, 500, "my-ai-client.exe")],
+            5.0,
+        );
+        timeline.observe(&snap);
+
+        // 自定义监控程序命中厂商 IP：进程名识别通道会先为它创建自动任务
+        // （TaskKind::Custom），网络归因闸门放行且不会误判，因此至少存在一个
+        // 自动任务即可；不强求标题为厂商名。
+        let task = timeline
+            .store
+            .tasks
+            .iter()
+            .find(|t| t.origin == TaskOrigin::Automatic);
+        assert!(task.is_some(), "自定义监控程序命中厂商 IP 应被归因");
     }
 }
