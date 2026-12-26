@@ -381,6 +381,9 @@ const BAR_POWER_MAX_WATTS: f64 = 50.0;
 type PowerBand = Vec<(f32, f32, Hsla)>;
 
 /// 把平均功耗（瓦）映射成热力色；功耗无效时返回 None，由调用方沿用分类色。
+///
+/// 色相沿调色板的青蓝 → 琥珀 → 红方向在 HSL 空间插值（经过青绿、黄、橙），
+/// 并抬高饱和度与暗色主题下的亮度，让不同功耗档位的色调差异更明显。
 fn bar_power_color(p: Palette, watts: f64) -> Option<Hsla> {
     if !watts.is_finite() || watts <= 0.0 {
         return None;
@@ -388,10 +391,20 @@ fn bar_power_color(p: Palette, watts: f64) -> Option<Hsla> {
     let span = (BAR_POWER_MAX_WATTS / BAR_POWER_MIN_WATTS).log10();
     let ratio = (watts.max(BAR_POWER_MIN_WATTS) / BAR_POWER_MIN_WATTS).log10() / span;
     let t = ratio.clamp(0.0, 1.0) as f32;
-    Some(if t < 0.5 {
-        theme::mix(p.cpu, p.heat, t * 2.0)
+    let (from, to, local) = if t < 0.5 {
+        (p.cpu, p.heat, t * 2.0)
     } else {
-        theme::mix(p.heat, p.danger, (t - 0.5) * 2.0)
+        (p.heat, p.danger, (t - 0.5) * 2.0)
+    };
+    let hue_delta = ((to.h - from.h + 0.5).rem_euclid(1.0)) - 0.5;
+    let hue = (from.h + hue_delta * local).rem_euclid(1.0);
+    let saturation = (from.s + (to.s - from.s) * local).clamp(0.78, 1.0);
+    let lightness = (from.l + (to.l - from.l) * local).max(if p.dark { 0.58 } else { 0.0 });
+    Some(Hsla {
+        h: hue,
+        s: saturation,
+        l: lightness,
+        a: 1.0,
     })
 }
 
@@ -605,7 +618,8 @@ fn paint_power_band(
     let top = bounds.top() + px(1.);
     let bottom = bounds.bottom() - px(1.);
     let radius = px(4.);
-    let alpha = if chosen { 0.56 } else { 0.36 };
+    // 色带抬高不透明度，避免与深色底混合后色调发灰、不易分辨。
+    let alpha = if chosen { 0.82 } else { 0.62 };
     for (start, end, color) in segments {
         let start = start.clamp(0., 1.);
         let end = end.clamp(0., 1.);
@@ -6838,13 +6852,13 @@ impl Desktop {
                     let has_band = !power_band.is_empty();
                     let (base_from, base_to) = if has_band {
                         (
-                            if chosen { 0.16 } else { 0.08 },
-                            if chosen { 0.10 } else { 0.05 },
+                            if chosen { 0.10 } else { 0.06 },
+                            if chosen { 0.06 } else { 0.03 },
                         )
                     } else {
                         (
-                            if chosen { 0.46 } else { 0.25 },
-                            if chosen { 0.27 } else { 0.13 },
+                            if chosen { 0.54 } else { 0.34 },
+                            if chosen { 0.34 } else { 0.20 },
                         )
                     };
                     let bar = div()
@@ -6861,7 +6875,7 @@ impl Desktop {
                             linear_color_stop(bar_color.opacity(base_to), 1.),
                         ))
                         .border_1()
-                        .border_color(bar_color.opacity(if chosen { 0.82 } else { 0.4 }))
+                        .border_color(bar_color.opacity(if chosen { 0.88 } else { 0.5 }))
                         .child(
                             canvas(
                                 |bounds, _, _| bounds,
@@ -7913,13 +7927,39 @@ mod tests {
     fn bar_power_color_moves_from_cool_to_hot() {
         let p = power_palette();
         let low = bar_power_color(p, 0.06).unwrap();
+        let green = bar_power_color(p, 0.3).unwrap();
         let mid = bar_power_color(p, 2.0).unwrap();
         let high = bar_power_color(p, 45.0).unwrap();
-        // 低功耗贴近青蓝，中段琥珀，高功耗贴近红色；色相逐级降低。
-        assert!((low.h - p.cpu.h).abs() < 0.02);
-        assert!((high.h - p.danger.h).abs() < 0.02);
-        assert!(low.h > mid.h && mid.h > high.h);
+        // 低功耗贴近青蓝，中段经过青绿与琥珀，高功耗贴近红色；色相逐级降低。
+        assert!((low.h - p.cpu.h).abs() < 0.04);
+        assert!((high.h - p.danger.h).abs() < 0.03);
+        assert!(low.h > green.h && green.h > mid.h && mid.h > high.h);
         assert_eq!(bar_power_color(p, 0.0), None);
         assert_eq!(bar_power_color(p, f64::NAN), None);
+    }
+
+    #[test]
+    fn bar_power_color_boosts_saturation_and_dark_lightness() {
+        let p = Palette {
+            dark: true,
+            cpu: Hsla {
+                h: 0.55,
+                s: 0.2,
+                l: 0.35,
+                a: 1.0,
+            },
+            heat: Hsla {
+                h: 0.1,
+                s: 0.2,
+                l: 0.35,
+                a: 1.0,
+            },
+            ..Palette::default()
+        };
+        let low = bar_power_color(p, 0.06).unwrap();
+        let mid = bar_power_color(p, 2.0).unwrap();
+        assert!(low.s >= 0.78 && mid.s >= 0.78);
+        assert!(low.l >= 0.58 && mid.l >= 0.58);
+        assert_eq!((low.a, mid.a), (1.0, 1.0));
     }
 }
