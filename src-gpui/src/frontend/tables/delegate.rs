@@ -154,6 +154,79 @@ impl NativeTable {
         }
     }
 }
+
+/// 横向没有溢出时折叠竖列展示的进程核心列。
+const CORE_RAIL_COLUMNS: [&str; 8] = [
+    "cpu", "mem", "gpu", "disk", "net", "power", "threads", "handles",
+];
+
+/// 折叠竖列里的一张列数据卡片：列标签、显示文本、右侧遮盖深度与列宽。
+pub(in crate::frontend) struct RailCard {
+    pub key: &'static str,
+    pub label: String,
+    pub text: String,
+    /// 列右缘超出可见区右缘的像素数，决定卡片滑入竖列的进度。
+    pub overhang: f32,
+    pub width: f32,
+}
+
+impl NativeTable {
+    /// 选中进程在表格右侧被遮盖（超出可见区右缘）的列卡片；横向没有溢出时
+    /// 退回展示该进程的核心列，保证竖列总有内容。
+    pub(in crate::frontend) fn rail_cards(
+        &self,
+        state: &TableState<Self>,
+        key: &str,
+    ) -> Vec<RailCard> {
+        if self.page != Page::Processes {
+            return Vec::new();
+        }
+        let Some(row) = self.rows.iter().find(|row| row.key == key) else {
+            return Vec::new();
+        };
+        let mut cards = Vec::new();
+        if let Some(handle) = self.horizontal.as_ref() {
+            let lane = handle.bounds();
+            let lane_right = f32::from(lane.right());
+            // 名称列固定不滚动，滚动列从可见区左缘加上横向偏移开始排列。
+            let mut edge = f32::from(lane.left()) + f32::from(handle.offset().x);
+            for (index, field) in self.fields.iter().enumerate() {
+                if index == 0 {
+                    continue;
+                }
+                let width = state.col_width(index).map(f32::from).unwrap_or(0.);
+                edge += width;
+                if width <= 0. || edge <= lane_right + 0.5 {
+                    continue;
+                }
+                cards.push(RailCard {
+                    key: field.key,
+                    label: field.label.clone(),
+                    text: display_cell(row, field, self.bits),
+                    overhang: (edge - lane_right).clamp(0., width),
+                    width,
+                });
+            }
+        }
+        if cards.is_empty() {
+            for (index, field) in self.fields.iter().enumerate() {
+                if !CORE_RAIL_COLUMNS.contains(&field.key) {
+                    continue;
+                }
+                let width = state.col_width(index).map(f32::from).unwrap_or(1.).max(1.);
+                cards.push(RailCard {
+                    key: field.key,
+                    label: field.label.clone(),
+                    text: display_cell(row, field, self.bits),
+                    overhang: width,
+                    width,
+                });
+            }
+        }
+        cards
+    }
+}
+
 /// Whether the row at `index` carries the alternating process-list stripe.
 /// Headings and other pages keep their own fills.
 pub(super) fn stripes_row(page: Page, index: usize, heading: bool) -> bool {

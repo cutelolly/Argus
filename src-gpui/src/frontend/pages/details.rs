@@ -123,6 +123,8 @@ const KEY_DROP: f32 = 4.;
 impl Desktop {
     pub(in crate::frontend) const DETAILS_MIN_WIDTH: f32 = 300.;
     pub(in crate::frontend) const DETAILS_MAX_WIDTH: f32 = 560.;
+    /// 折叠竖列占用的宽度。
+    pub(in crate::frontend) const DETAILS_RAIL_WIDTH: f32 = 84.;
 
     /// A saved or dragged width within the pane's limits.
     pub(in crate::frontend) fn clamp_details_width(width: f32, window: &Window) -> f32 {
@@ -136,8 +138,19 @@ impl Desktop {
             .min(f32::from(window.viewport_size().width) * WINDOW_SHARE)
     }
 
+    /// 折叠竖列是否显示：面板正在显示且硬件列表已隐藏；此时无论是否选中进程，
+    /// 右侧都保持竖直一列——未选中显示本机配置，选中进程显示右侧被遮盖列的数据方块。
+    pub(in crate::frontend) fn details_overview_rail(&self) -> bool {
+        self.snapshot.is_some()
+            && self.details_shown()
+            && !self.prefs.get("overviewHardwareVisible", true)
+    }
+
     /// The width the pane occupies: never more than its share of a narrow window.
     pub(in crate::frontend) fn details_display_width(&self, window: &Window) -> f32 {
+        if self.details_overview_rail() {
+            return Self::DETAILS_RAIL_WIDTH;
+        }
         self.process
             .details_width
             .min(f32::from(window.viewport_size().width) * WINDOW_SHARE)
@@ -364,29 +377,41 @@ impl Desktop {
         // rather than with each row picked.
         let picks = std::mem::take(&mut subject.picks);
         let rows = self.rows_of(&picks);
-        let (body, actions) = match picked {
-            _ if !rows.is_empty() => {
-                let (body, actions) = self.details_picks(&rows, window, cx);
-                (body, Some(actions))
+        let rail = self.details_overview_rail();
+        let (body, actions) = if rail {
+            // 折叠竖列：未选中进程时显示本机配置，选中单个进程时显示其右侧被遮盖列的方块卡片。
+            let body = match picked.as_ref() {
+                Some(picked) if rows.is_empty() && picked.process.is_some() => {
+                    self.rail_process_view(&key, picked, window, cx)
+                }
+                _ => self.overview_view(cx),
+            };
+            (body, None)
+        } else {
+            match picked {
+                _ if !rows.is_empty() => {
+                    let (body, actions) = self.details_picks(&rows, window, cx);
+                    (body, Some(actions))
+                }
+                Some(picked) if picked.process.is_some() => {
+                    let args = json!({
+                        "members": &picked.members,
+                        "name": picked.process.map(model::title),
+                    });
+                    // A group's processes end together; no tree is ended for them.
+                    let tree = (!picked.group)
+                        .then(|| FrontendAction::Dialog("endTree".into(), args.clone()));
+                    let actions = self.details_actions(
+                        &picked,
+                        FrontendAction::Dialog("end".into(), args),
+                        tree,
+                        cx,
+                    );
+                    (self.details_body(&key, &picked, window, cx), Some(actions))
+                }
+                Some(_) => (self.details_exited(cx), None),
+                None => (self.overview_view(cx), None),
             }
-            Some(picked) if picked.process.is_some() => {
-                let args = json!({
-                    "members": &picked.members,
-                    "name": picked.process.map(model::title),
-                });
-                // A group's processes end together; no tree is ended for them.
-                let tree =
-                    (!picked.group).then(|| FrontendAction::Dialog("endTree".into(), args.clone()));
-                let actions = self.details_actions(
-                    &picked,
-                    FrontendAction::Dialog("end".into(), args),
-                    tree,
-                    cx,
-                );
-                (self.details_body(&key, &picked, window, cx), Some(actions))
-            }
-            Some(_) => (self.details_exited(cx), None),
-            None => (self.overview_view(cx), None),
         };
         // Rows a filter has hidden since leave the selected one alone.
         if !rows.is_empty() {
@@ -402,6 +427,29 @@ impl Desktop {
         let chart_layer = self.charts.layer.as_ref().map(|layer| layer.entity_id());
         let fade = self.charts.pane_fade.clone();
         let glide = scroll.clone();
+        // 折叠竖列自带内边距与裁剪，不再套滚动区的留白和滚动条。
+        let scroller = if rail {
+            div()
+                .id("details-scroll")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body)
+        } else {
+            div()
+                .id("details-scroll")
+                .track_scroll(&scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .pt(px(14.))
+                .pb(px(16.))
+                .pl(px(16.))
+                .pr(px(16. + scrollbar::SIZE))
+                .child(body)
+                .child(scrollbar::scrollbar("details-scrollbar", &scroll, p.dark))
+        };
         let content = div()
             .id(content_id)
             .relative()
@@ -420,20 +468,7 @@ impl Desktop {
                         .on_next_frame(move |window, _| window.request_isolated_view_redraw(layer));
                 }
             })
-            .child(
-                div()
-                    .id("details-scroll")
-                    .track_scroll(&scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pt(px(14.))
-                    .pb(px(16.))
-                    .pl(px(16.))
-                    .pr(px(16. + scrollbar::SIZE))
-                    .child(body)
-                    .child(scrollbar::scrollbar("details-scrollbar", &scroll, p.dark)),
-            )
+            .child(scroller)
             .children(actions);
         // Another selection fades in where the last one was.
         let motions = &self.charts.live_motions;
@@ -461,7 +496,8 @@ impl Desktop {
             .line_height(relative(1.4))
             .aria_label(label("shell.details.label"))
             .child(content)
-            .child(self.details_splitter(window, cx))
+            // 折叠竖列不提供拖宽手柄，展开后恢复原有宽度。
+            .when(!rail, |d| d.child(self.details_splitter(window, cx)))
             // The outgoing content is visual only: its controls keep their
             // hit boxes while the pane fades out.
             .when(outgoing, |d| d.child(div().absolute().inset_0().occlude()));
@@ -1500,6 +1536,292 @@ impl Desktop {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
+    /// 折叠竖列右上角的展开按钮：与展开态标题栏右上角的折叠按钮同为无边框的箭头图标按钮，
+    /// 大小一致、位置相同（右缘距面板右侧 26px、顶部 18px），来回切换时箭头原地翻转。
+    fn rail_expand_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let expand = self.details_icon_button(
+            "overview-expand",
+            "ChevronLeft",
+            label("details.overview.show"),
+            FrontendAction::Preference("overviewHardwareVisible".into(), json!(true)),
+            px(16.),
+            cx,
+        );
+        div()
+            .w_full()
+            .h(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .pr(px(20.))
+            .child(expand)
+            .into_any_element()
+    }
+
+    /// 本机配置折叠竖列：右上角展开按钮，下方是强调色标题、短分隔线与
+    /// 按部件主题色着色的卡片列表；名称与规格数值分行显示，只用纯色，不用渐变或半透明底。
+    fn rail_overview_column(
+        &self,
+        parts: &[Part],
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = div()
+            .w_full()
+            .text_center()
+            .font_family(theme::display_font())
+            .text_size(theme::font(14.))
+            .font_weight(theme::LABEL_WEIGHT)
+            .line_height(relative(1.25))
+            .text_color(p.accent)
+            .child(label("details.overview.title"));
+        let divider = div()
+            .w(px(24.))
+            .h(px(2.))
+            .flex_shrink_0()
+            .rounded(px(1.))
+            .bg(p.accent);
+        let mut list = div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .overflow_hidden();
+        for part in parts {
+            let name = part.name.trim();
+            let kind = part.kind.trim();
+            let detail = part.detail.trim();
+            if name.is_empty() && kind.is_empty() && detail.is_empty() {
+                continue;
+            }
+            let part_color = part.color;
+            let label_color = mix(part_color, p.ink, 0.6);
+            let mut item = div()
+                .w_full()
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(p.stroke)
+                .bg(p.control)
+                .px(px(4.))
+                .py(px(3.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .hover(move |style| style.border_color(part_color).bg(p.hover_strong));
+            if !kind.is_empty() {
+                item = item.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.))
+                        .child(icon(part.glyph, part_color).w(px(12.)).h(px(12.)))
+                        .child(
+                            div()
+                                .font_family(theme::mono_font())
+                                .text_size(theme::font(9.))
+                                .font_weight(theme::LABEL_WEIGHT)
+                                .line_height(relative(1.15))
+                                .text_color(label_color)
+                                .child(kind.to_owned()),
+                        ),
+                );
+            }
+            if !name.is_empty() {
+                // 品牌与型号最多三行，放不下时以省略号收尾，保证窄列内不溢出。
+                item = item.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .font_family(theme::mono_font())
+                        .text_size(theme::font(9.))
+                        .line_height(relative(1.15))
+                        .text_color(p.ink)
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .child(name.to_owned()),
+                );
+            }
+            // 规格数值逐项分行，最多两项，避免品牌型号与编号挤在同一段里。
+            for value in detail
+                .split(" · ")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(2)
+            {
+                item = item.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .font_family(theme::mono_font())
+                        .text_size(theme::font(8.))
+                        .line_height(relative(1.1))
+                        .text_color(p.muted)
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .child(value.to_owned()),
+                );
+            }
+            // 底部色条缩短到卡片内宽约八成并居中，左右留出对称的间距。
+            item = item.child(
+                div()
+                    .w(relative(0.78))
+                    .h(px(2.))
+                    .mt(px(1.))
+                    .rounded(px(1.))
+                    .bg(part_color),
+            );
+            list = list.child(item);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .w_full()
+            .h_full()
+            .px(px(6.))
+            .pt(px(18.))
+            .pb(px(8.))
+            .child(self.rail_expand_row(cx))
+            .child(title)
+            .child(divider)
+            .child(list)
+            .into_any_element()
+    }
+
+    /// 选中进程时的折叠竖列：右上角展开按钮、进程名，以及按列顺序竖直叠放的右侧
+    /// 被遮盖列方块卡片；卡片随底部横向滚动条实时滑入滑出。
+    fn rail_process_view(
+        &self,
+        key: &str,
+        picked: &Picked<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.nav.palette;
+        let scroll = window
+            .use_keyed_state("rail-cards-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let cards = self
+            .table_chrome
+            .table
+            .as_ref()
+            .map(|table| {
+                let state = table.read(cx);
+                state.delegate().rail_cards(state, key)
+            })
+            .unwrap_or_default();
+        let name = picked.process.map(model::title).unwrap_or_default();
+        // 被遮盖列较多时卡片列表可以滚动查看，避免底部卡片被硬裁剪。
+        let mut list = div()
+            .id("rail-cards")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
+        for card in &cards {
+            let color = rail_card_color(p, card.key);
+            let label_color = mix(color, p.ink, 0.6);
+            let progress = if card.width > 0. {
+                (card.overhang / card.width).clamp(0., 1.)
+            } else {
+                1.
+            };
+            // 缓出：列刚越过可见区右缘时从右侧滑入，完全被遮盖后停在竖列里。
+            let enter = 1. - (1. - progress) * (1. - progress);
+            let text = card.text.trim();
+            let text = if text.is_empty() { "—" } else { text };
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .relative()
+                    .left(px((1. - enter) * 16.))
+                    .opacity(0.15 + 0.85 * enter)
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.control)
+                    .px(px(6.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .hover(move |style| style.border_color(color).bg(p.hover_strong))
+                    .child(
+                        div()
+                            .w_full()
+                            .font_family(theme::mono_font())
+                            .text_size(theme::font(9.5))
+                            .line_height(relative(1.25))
+                            .text_color(label_color)
+                            .child(card.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .font_family(theme::display_font())
+                            .text_size(theme::font(13.))
+                            .font_weight(theme::LABEL_WEIGHT)
+                            .line_height(relative(1.2))
+                            .text_color(p.ink)
+                            .child(text.to_owned()),
+                    )
+                    // 底部色条缩短到卡片内宽约八成并居中，左右留出对称的间距。
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(div().w(relative(0.78)).h(px(2.)).rounded(px(1.)).bg(color)),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .w_full()
+            .h_full()
+            .px(px(6.))
+            .pt(px(18.))
+            .pb(px(8.))
+            .child(self.rail_expand_row(cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .text_center()
+                    .font_family(theme::display_font())
+                    .text_size(theme::font(11.))
+                    .font_weight(theme::LABEL_WEIGHT)
+                    .line_height(relative(1.25))
+                    .text_color(p.accent)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .w(px(24.))
+                    .h(px(2.))
+                    .flex_shrink_0()
+                    .rounded(px(1.))
+                    .bg(p.accent),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
     fn overview_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
         let parts = self.overview_parts();
@@ -1524,13 +1846,6 @@ impl Desktop {
         } else {
             "details.overview.show"
         });
-        // 折叠态拼一行紧凑摘要：CPU、内存、显卡的名称，分号隔开。
-        let summary = parts
-            .iter()
-            .map(|part| part.name.clone())
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
         let controls = div()
             .flex()
             .gap(px(2.))
@@ -1547,7 +1862,11 @@ impl Desktop {
             )
             .child(self.details_icon_button(
                 "overview-visibility",
-                if visible { "ChevronUp" } else { "ChevronDown" },
+                if visible {
+                    "ChevronRight"
+                } else {
+                    "ChevronDown"
+                },
                 visibility,
                 FrontendAction::Preference("overviewHardwareVisible".into(), json!(!visible)),
                 px(16.),
@@ -1565,47 +1884,9 @@ impl Desktop {
                 controls,
             )
             .items_center();
-        // 折叠态：只渲染紧凑一行（图标 + 标题 + 摘要 + 展开按钮），
-        // 不再显示完整标题栏、新手提示与部件列表，再次点击展开还原。
+        // 折叠态：整个本机配置缩为右侧竖直一列（纯色卡片、多行文字，无渐变）。
         if !visible {
-            let expand = self.details_icon_button(
-                "overview-expand",
-                "ChevronDown",
-                label("details.overview.show"),
-                FrontendAction::Preference("overviewHardwareVisible".into(), json!(true)),
-                px(16.),
-                cx,
-            );
-            let collapsed = div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .p(px(4.))
-                .rounded(px(6.))
-                .hover(move |style| style.bg(p.hover))
-                .child(
-                    icon("ComputerIcon", p.ink)
-                        .w(px(16.))
-                        .h(px(16.))
-                        .flex_shrink_0(),
-                )
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .flex_shrink_0()
-                        .child(label("details.overview.title")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(theme::font(12.))
-                        .text_color(p.muted)
-                        .child(summary),
-                )
-                .child(expand);
-            return collapsed.into_any_element();
+            return self.rail_overview_column(&parts, p, cx);
         }
         let accent = p.accent;
         let tip = |glyph: &str, content: AnyElement| {
@@ -2044,6 +2325,31 @@ fn selectable(id: &str, value: impl ToString) -> AnyElement {
         value.to_string(),
     )
     .into_any_element()
+}
+
+/// 折叠竖列里列卡片按列类别取色：CPU、内存、磁盘、网络、显卡、电源各用对应主题色，
+/// 其余列用强调色。
+fn rail_card_color(p: Palette, key: &str) -> Hsla {
+    if key.starts_with("cpu") || matches!(key, "cores" | "priority" | "basePriority") {
+        p.cpu
+    } else if key.starts_with("mem")
+        || key.starts_with("commit")
+        || key.starts_with("virtual")
+        || key.contains("Pool")
+        || key.starts_with("page")
+    {
+        p.memory
+    } else if key.starts_with("disk") || key.starts_with("io") || key == "other" {
+        p.io
+    } else if key.starts_with("net") {
+        p.network
+    } else if key.starts_with("gpu") {
+        p.gpu
+    } else if matches!(key, "power" | "battery") {
+        p.heat
+    } else {
+        p.accent
+    }
 }
 
 /// The parts that are known, in a line: "a · b".
