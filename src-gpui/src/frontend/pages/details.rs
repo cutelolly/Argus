@@ -1,6 +1,7 @@
 //! The process details pane: the selected row looked up in the snapshot, or this computer's parts.
 use super::*;
 use crate::frontend::charts::{bit_rate, byte_rate};
+use crate::frontend::layout::anchor_probe;
 use crate::frontend::units::{ByteUnit, ByteUnitExt, GIGA, link_speed};
 use argus_core::ExtraCounters;
 use gpui_kit::base::ElementExt;
@@ -1581,14 +1582,18 @@ impl Desktop {
             .flex_shrink_0()
             .rounded(px(1.))
             .bg(p.accent);
+        let scroll = self.process.rail_overview_scroll.clone();
+        let anchors = self.nav.anchors.clone();
         let mut list = div()
+            .id("rail-overview-list")
             .w_full()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .overflow_hidden();
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
         for part in parts {
             let name = part.name.trim();
             let kind = part.kind.trim();
@@ -1598,7 +1603,12 @@ impl Desktop {
             }
             let part_color = part.color;
             let label_color = mix(part_color, p.ink, 0.6);
-            let mut item = div()
+            let anchor = SharedString::from(format!("rail-overview-{}", part.device));
+            let device = part.device.clone();
+            // 只改底色的悬停交给面板的 hover_fills_in_place 在画面上原地换色，
+            // 不重绘整个详情窗格，指针在卡片之间移动时立即响应。
+            let mut item = Button::new(anchor.clone())
+                .relative()
                 .w_full()
                 .flex_shrink_0()
                 .rounded(px(7.))
@@ -1611,7 +1621,13 @@ impl Desktop {
                 .flex_col()
                 .items_center()
                 .gap(px(2.))
-                .hover(move |style| style.border_color(part_color).bg(p.hover_strong));
+                .hover(move |style| style.bg(p.hover_strong))
+                .accessibility_label(part.name.clone())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.act(FrontendAction::Device(device.clone()), window, cx)
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(anchor_probe(anchor, anchors.clone()));
             if !kind.is_empty() {
                 item = item.child(
                     div()
@@ -1677,6 +1693,11 @@ impl Desktop {
             );
             list = list.child(item);
         }
+        list = list.child(scrollbar::scrollbar(
+            "rail-overview-scrollbar",
+            &scroll,
+            p.dark,
+        ));
         div()
             .flex()
             .flex_col()
@@ -1743,6 +1764,7 @@ impl Desktop {
             let text = if text.is_empty() { "—" } else { text };
             list = list.child(
                 div()
+                    .id(SharedString::from(format!("rail-card-{}", card.key)))
                     .w_full()
                     .flex_shrink_0()
                     .relative()
@@ -1757,7 +1779,8 @@ impl Desktop {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .hover(move |style| style.border_color(color).bg(p.hover_strong))
+                    // 只改底色的悬停由外层面板原地换色，避免重绘整个详情窗格。
+                    .hover(move |style| style.bg(p.hover_strong))
                     .child(
                         div()
                             .w_full()

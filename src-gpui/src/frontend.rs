@@ -659,6 +659,7 @@ impl Desktop {
                 details_peek: None,
                 details_width,
                 overview_seen: Cell::new(None),
+                rail_overview_scroll: ScrollHandle::new(),
                 first_seen: HashMap::new(),
                 leaks: Arc::default(),
                 icons: RefCell::default(),

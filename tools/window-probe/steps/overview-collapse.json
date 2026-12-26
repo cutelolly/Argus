@@ -1,9 +1,14 @@
 {
-  "about": "本机配置面板折叠/展开与选中进程竖列验证（模拟快照）：折叠后右侧面板缩窄为竖直一列，未选中进程时显示图标徽章、强调色标题与按部件主题色着色的多行硬件卡片；选中进程后竖列改为显示其右侧被遮盖列的方块卡片（窗口较宽、没有遮盖列时显示核心列），并随横向滚动条实时滑入变化；再次展开还原完整面板。截取展开态、折叠态、选中进程态、窄窗口遮盖列态、横向滚动后与再次展开后的画面。",
+  "about": "本机配置面板折叠/展开与选中进程竖列验证（模拟快照）：折叠后右侧面板缩窄为竖直一列，未选中进程时显示图标徽章、强调色标题与按部件主题色着色的多行硬件卡片，单击卡片与展开状态一样转到性能页的对应设备；窗口较矮时硬件竖列可上下滚动，details.railScrollMax 与 railScrollOffset 记录滚动范围与当前偏移；选中进程后竖列改为显示其右侧被遮盖列的方块卡片（窗口较宽、没有遮盖列时显示核心列），并随横向滚动条实时滑入变化；再次展开还原完整面板。截取展开态、折叠态、矮窗口硬件竖列与滚动后、选中进程态、窄窗口遮盖列态、横向滚动后与再次展开后的画面。",
   "window": [1500, 900],
   "steps": [
     {"control":{"page":"processes","view":"list","details":"open","motion":"off","uiMotion":"off","sort":"name","pointerOutside":true,"preference":{"overviewHardwareVisible":true}},"capture":"expanded"},
     {"control":{"preference":{"overviewHardwareVisible":false},"pointerOutside":true},"capture":"collapsed"},
+    {"control":{"clickAnchor":"rail-overview-memory","pointerOutside":true},"inspect":"layout","label":"rail-jump","expect":{"page":"performance","device":"memory"}},
+    {"control":{"page":"processes","pointerOutside":true},"inspect":"layout","label":"rail-back","expect":{"page":"processes","selectedRow":null}},
+    {"probe":"size 900 560","control":{"pointerOutside":true},"inspect":"layout","label":"rail-short","expect":{"details.railScrollOffset":0},"expectNot":{"details.railScrollMax":0},"capture":"rail-short"},
+    {"control":{"wheel":{"x":850,"y":300,"lines":-6}},"wait":300,"inspect":"layout","label":"rail-scrolled","expectNot":{"details.railScrollOffset":0},"capture":"rail-scrolled"},
+    {"probe":"size 1500 900","control":{"pointerOutside":true}},
     {"control":{"selectRow":1,"pointerOutside":true},"capture":"selected-rail"},
     {"probe":"size 900 640","wait":1200,"capture":"narrow-rail"},
     {"control":{"wheel":{"x":400,"y":320,"linesX":-10}},"wait":700,"capture":"scrolled-rail"},

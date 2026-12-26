@@ -244,11 +244,15 @@ impl Desktop {
             // it is about and how opaque, while it takes its place: it keeps
             // both until it has faded out.
             let fade = &self.charts.pane_fade;
+            // 加 0.0 把顶端的 -0.0 归一为 0.0，步骤断言按严格相等比较。
+            let rail_offset = f32::from(-self.process.rail_overview_scroll.offset().y) + 0.0;
             layout["details"] = json!({
                 "mode": self.process.details_mode.key(),
                 "shown": self.details_shown(),
                 "opacity": fade.pane_opacity(),
                 "subject": fade.subject().map(|subject| subject.id().to_owned()),
+                "railScrollMax": f32::from(self.process.rail_overview_scroll.max_offset().y),
+                "railScrollOffset": rail_offset,
             });
             // The rows picked together with the selected one (`picks`).
             layout["pickedRows"] = json!(

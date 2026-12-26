@@ -78,6 +78,8 @@ pub(in crate::frontend) struct ProcessPageState {
     /// What the details pane's overview of the machine showed when a sample
     /// last drew it (`Desktop::details_follow_sample`).
     pub overview_seen: Cell<Option<u64>>,
+    /// 折叠竖列中本机配置硬件卡片的纵向滚动。
+    pub rail_overview_scroll: ScrollHandle,
     /// The sample each running process first appeared in; 0 for those present at start.
     pub first_seen: HashMap<Arc<str>, u64>,
     pub leaks: Arc<leaks::LeakAnnotations>,
