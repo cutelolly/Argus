@@ -5,8 +5,8 @@ use super::*;
 use crate::app_command::{AppCommand, RequestMeta};
 use crate::frontend::layout::anchor_probe;
 use argus_app::tasks_timeline::{
-    ProcessInstance, TaskCategory, TaskFileKind, TaskKind, TaskOrigin, TaskOverview, TaskStatus,
-    TaskView, TrackedFileEvent, TrackedProcess,
+    ProcessInstance, TaskCategory, TaskFileKind, TaskKind, TaskOrigin, TaskOverview,
+    TaskResourceSample, TaskSeriesView, TaskStatus, TaskView, TrackedFileEvent, TrackedProcess,
 };
 use argus_view_logic::task_timeline::TimeWindow;
 use gpui_kit::gpui::{CursorStyle, linear_color_stop, linear_gradient};
@@ -333,6 +333,296 @@ fn format_joules(joules: f64) -> String {
         format!("{:.2} kJ", joules / 1000.0)
     } else {
         format!("{:.1} J", joules)
+    }
+}
+
+/// 任务行副标题里的紧凑占用摘要：CPU 累计时长 + 内存峰值。
+/// 用于在时间轴列表里一眼看出哪个任务是功耗元凶，而不必点进详情。
+/// 仅在有可感知的占用时返回内容；纯空转任务返回空串，避免噪音。
+fn task_load_summary(task: &TaskView) -> String {
+    let cpu = task.resources.cpu_seconds;
+    let mem = task.resources.memory_peak_bytes;
+    // CPU 累计不足 5 秒且内存峰值不足 100 MB 视为可忽略，不加标记。
+    if cpu < 5.0 && mem < 100 * 1024 * 1024 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if cpu >= 5.0 {
+        parts.push(format!("CPU {:.0} s", cpu));
+    }
+    if mem >= 100 * 1024 * 1024 {
+        parts.push(format!("内存 {}", format_bytes(mem)));
+    }
+    parts.join(" · ")
+}
+
+/// 进程行副标题里的紧凑占用摘要：CPU 时间 + 内存峰值。
+fn process_load_summary(process: &TrackedProcess) -> String {
+    let cpu = process.cpu_ms as f64 / 1000.0;
+    let mem = process.memory_peak_bytes;
+    if cpu < 1.0 && mem < 50 * 1024 * 1024 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if cpu >= 1.0 {
+        parts.push(format!("CPU {:.1} s", cpu));
+    }
+    if mem >= 50 * 1024 * 1024 {
+        parts.push(format!("内存 {}", format_bytes(mem)));
+    }
+    parts.join(" · ")
+}
+
+/// 时间条功耗热力色的量程（瓦），对数刻度：低功耗偏青蓝，中段琥珀，高功耗偏红。
+const BAR_POWER_MIN_WATTS: f64 = 0.05;
+const BAR_POWER_MAX_WATTS: f64 = 50.0;
+
+/// 时间条上的一段功耗色带：条内起止比例（0..1）与颜色。
+type PowerBand = Vec<(f32, f32, Hsla)>;
+
+/// 把平均功耗（瓦）映射成热力色；功耗无效时返回 None，由调用方沿用分类色。
+fn bar_power_color(p: Palette, watts: f64) -> Option<Hsla> {
+    if !watts.is_finite() || watts <= 0.0 {
+        return None;
+    }
+    let span = (BAR_POWER_MAX_WATTS / BAR_POWER_MIN_WATTS).log10();
+    let ratio = (watts.max(BAR_POWER_MIN_WATTS) / BAR_POWER_MIN_WATTS).log10() / span;
+    let t = ratio.clamp(0.0, 1.0) as f32;
+    Some(if t < 0.5 {
+        theme::mix(p.cpu, p.heat, t * 2.0)
+    } else {
+        theme::mix(p.heat, p.danger, (t - 0.5) * 2.0)
+    })
+}
+
+/// 任务的平均估算功耗（瓦）：实测到的 CPU/GPU 能耗分摊除以任务时长。
+fn task_average_watts(task: &TaskView) -> Option<f64> {
+    let seconds = task.duration_ms as f64 / 1000.0;
+    if seconds <= 0.0 {
+        return None;
+    }
+    let energy = &task.energy;
+    let joules = (if energy.cpu_measured {
+        energy.estimated_cpu_joules
+    } else {
+        0.0
+    }) + (if energy.gpu_measured {
+        energy.estimated_gpu_joules
+    } else {
+        0.0
+    });
+    (joules > 0.0).then_some(joules / seconds)
+}
+
+/// 进程的平均估算功耗（瓦）：实测到的 CPU/GPU 能耗分摊除以进程存活时长。
+fn process_average_watts(process: &TrackedProcess) -> Option<f64> {
+    let seconds = process.last_seen.saturating_sub(process.first_seen) as f64 / 1000.0;
+    if seconds <= 0.0 {
+        return None;
+    }
+    let joules = (if process.cpu_energy_measured {
+        process.estimated_cpu_joules
+    } else {
+        0.0
+    }) + (if process.gpu_energy_measured {
+        process.estimated_gpu_joules
+    } else {
+        0.0
+    });
+    (joules > 0.0).then_some(joules / seconds)
+}
+
+/// 单个样本的功耗（瓦）：取实测后分摊的 CPU 与 GPU 功率之和。
+fn sample_watts(sample: &TaskResourceSample) -> Option<f64> {
+    let cpu = sample.cpu_watts.filter(|w| w.is_finite() && *w >= 0.0);
+    let gpu = sample.gpu_watts.filter(|w| w.is_finite() && *w >= 0.0);
+    match (cpu, gpu) {
+        (Some(cpu), Some(gpu)) => Some(cpu + gpu),
+        (Some(cpu), None) => Some(cpu),
+        (None, Some(gpu)) => Some(gpu),
+        (None, None) => None,
+    }
+}
+
+/// 把任务或进程的功耗样本压成时间条上的色段，覆盖整条时长。
+///
+/// 样本只覆盖当前可见时间窗；首样本之前、记录缺口与无功耗读数的区间沿用
+/// `fallback` 色，其余按功耗映射到热力色。段数过多时按等宽桶取桶内最大
+/// 功耗，既保留峰值，又避免每帧绘制过多色块。
+fn power_band_from_samples(
+    p: Palette,
+    samples: &[TaskResourceSample],
+    start: i64,
+    end: i64,
+    fallback: Hsla,
+) -> PowerBand {
+    let span_ms = end.saturating_sub(start);
+    if span_ms <= 0 || samples.is_empty() {
+        return Vec::new();
+    }
+    let mut points: Vec<(i64, Option<f64>, bool)> = samples
+        .iter()
+        .map(|sample| {
+            (
+                sample.at.clamp(start, end),
+                sample_watts(sample),
+                sample.gap_before,
+            )
+        })
+        .collect();
+    points.sort_by_key(|(at, _, _)| *at);
+    // 零阶保持：每个样本的功耗沿用至下一个样本；首样本之前与缺口区间记为未知。
+    let mut spans: Vec<(i64, i64, Option<f64>)> = Vec::new();
+    if let Some((first_at, _, _)) = points.first()
+        && *first_at > start
+    {
+        spans.push((start, *first_at, None));
+    }
+    for (index, (at, watts, _)) in points.iter().enumerate() {
+        let next_at = points.get(index + 1).map_or(end, |(next, _, _)| *next);
+        let gap_after = points
+            .get(index + 1)
+            .is_some_and(|(_, _, gap_before)| *gap_before);
+        let value = if gap_after { None } else { *watts };
+        spans.push((*at, next_at, value));
+    }
+    // 换算成条内比例并合并相邻且功耗相同的段。
+    let mut fractions: Vec<(f32, f32, Option<f64>)> = Vec::new();
+    for (from, to, watts) in spans {
+        if to <= from {
+            continue;
+        }
+        let f0 = ((from - start) as f64 / span_ms as f64).clamp(0., 1.) as f32;
+        let f1 = ((to - start) as f64 / span_ms as f64).clamp(0., 1.) as f32;
+        if f1 <= f0 {
+            continue;
+        }
+        if let Some(last) = fractions.last_mut()
+            && last.2 == watts
+        {
+            last.1 = f1;
+        } else {
+            fractions.push((f0, f1, watts));
+        }
+    }
+    // 段数过多时按等宽桶取桶内最大功耗，保留峰值。
+    const MAX_SEGMENTS: usize = 64;
+    if fractions.len() > MAX_SEGMENTS {
+        let bucket = 1.0 / MAX_SEGMENTS as f32;
+        let mut bucketed: Vec<(f32, f32, Option<f64>)> = Vec::new();
+        for index in 0..MAX_SEGMENTS {
+            let b0 = index as f32 * bucket;
+            let b1 = if index + 1 == MAX_SEGMENTS {
+                1.0
+            } else {
+                (index + 1) as f32 * bucket
+            };
+            let mut best: Option<f64> = None;
+            for (f0, f1, watts) in &fractions {
+                if *f1 <= b0 || *f0 >= b1 {
+                    continue;
+                }
+                if let Some(watts) = watts {
+                    best = Some(best.map_or(*watts, |current| current.max(*watts)));
+                }
+            }
+            if let Some(last) = bucketed.last_mut()
+                && last.2 == best
+            {
+                last.1 = b1;
+            } else {
+                bucketed.push((b0, b1, best));
+            }
+        }
+        fractions = bucketed;
+    }
+    fractions
+        .into_iter()
+        .map(|(f0, f1, watts)| {
+            let color = watts
+                .and_then(|watts| bar_power_color(p, watts))
+                .unwrap_or(fallback);
+            (f0, f1, color)
+        })
+        .collect()
+}
+
+/// 取任务级功耗样本生成时间条色带；没有曲线时返回空。
+fn task_power_band(
+    p: Palette,
+    series: &TaskSeriesView,
+    task_id: u64,
+    start: i64,
+    end: i64,
+    fallback: Hsla,
+) -> PowerBand {
+    series.tasks.get(&task_id).map_or_else(Vec::new, |samples| {
+        power_band_from_samples(p, samples, start, end, fallback)
+    })
+}
+
+/// 取进程级功耗样本生成时间条色带；只有悬浮该进程时才会带上它的曲线。
+fn process_power_band(
+    p: Palette,
+    series: &TaskSeriesView,
+    task_id: u64,
+    process: &TrackedProcess,
+    start: i64,
+    end: i64,
+    fallback: Hsla,
+) -> PowerBand {
+    let Some(samples) = series
+        .processes
+        .get(&task_id)
+        .and_then(|list| {
+            list.iter()
+                .find(|item| item.pid == process.pid && item.create_time == process.create_time)
+        })
+        .map(|item| item.samples.as_slice())
+    else {
+        return Vec::new();
+    };
+    power_band_from_samples(p, samples, start, end, fallback)
+}
+
+/// 在时间条内按时间顺序绘制功耗色段：低功耗偏青蓝，高功耗经琥珀过渡到红。
+/// 与斜线阴影保持同样的内缩，避免盖住 1 px 边框与圆角。
+fn paint_power_band(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    segments: &[(f32, f32, Hsla)],
+    chosen: bool,
+) {
+    use gpui_kit::gpui::{Corners, fill, point};
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width <= 4. || height <= 4. || segments.is_empty() {
+        return;
+    }
+    let left = f32::from(bounds.left()) + 1.5;
+    // 左右各内缩 1.5 px，与斜线阴影使用同样的裁剪范围。
+    let usable = width - 3.0;
+    let top = bounds.top() + px(1.);
+    let bottom = bounds.bottom() - px(1.);
+    let radius = px(4.);
+    let alpha = if chosen { 0.56 } else { 0.36 };
+    for (start, end, color) in segments {
+        let start = start.clamp(0., 1.);
+        let end = end.clamp(0., 1.);
+        let x0 = left + usable * start;
+        // 相邻色段重叠半个像素，避免抗锯齿留下细缝。
+        let x1 = left + usable * end + if end < 0.999 { 0.5 } else { 0. };
+        if x1 <= x0 {
+            continue;
+        }
+        let rect = Bounds::from_corners(point(px(x0), top), point(px(x1), bottom));
+        let corners = Corners {
+            top_left: if start <= 0.001 { radius } else { px(0.) },
+            bottom_left: if start <= 0.001 { radius } else { px(0.) },
+            top_right: if end >= 0.999 { radius } else { px(0.) },
+            bottom_right: if end >= 0.999 { radius } else { px(0.) },
+        };
+        window.paint_quad(fill(rect, color.opacity(alpha)).corner_radii(corners));
     }
 }
 
@@ -2746,6 +3036,27 @@ impl Desktop {
                 clock_with_date(end),
                 status_text(task.status)
             );
+            // 任务行副标题追加的占用摘要（CPU 累计 + 内存峰值），空串表示无可感知占用。
+            let task_load = task_load_summary(task);
+            // 色块按该任务估算功耗着色；没有实测能耗时沿用分类色。
+            let task_category_color = if task.origin == TaskOrigin::Automatic {
+                task_session_color(p)
+            } else {
+                task_engineering_color(p)
+            };
+            let task_bar_color = task_average_watts(task)
+                .and_then(|watts| bar_power_color(p, watts))
+                .unwrap_or(task_category_color);
+            let task_band = self.held.task_series.get().map_or_else(Vec::new, |series| {
+                task_power_band(
+                    p,
+                    series,
+                    task_id,
+                    task.started_at,
+                    end,
+                    task_category_color,
+                )
+            });
             lanes = lanes.child(
                 self.timeline_row(
                     SharedString::from(format!("timeline-session-{task_id}")),
@@ -2765,13 +3076,26 @@ impl Desktop {
                         name
                     },
                     if grouped {
+                        if task_load.is_empty() {
+                            format!(
+                                "{session_label} · {started} · {}",
+                                format_duration(task.duration_ms)
+                            )
+                        } else {
+                            format!(
+                                "{session_label} · {started} · {} · {task_load}",
+                                format_duration(task.duration_ms)
+                            )
+                        }
+                    } else if task_load.is_empty() {
                         format!(
-                            "{session_label} · {started} · {}",
+                            "{} · {session_label} · {started} · {}",
+                            category_text(task.category),
                             format_duration(task.duration_ms)
                         )
                     } else {
                         format!(
-                            "{} · {session_label} · {started} · {}",
+                            "{} · {session_label} · {started} · {} · {task_load}",
                             category_text(task.category),
                             format_duration(task.duration_ms)
                         )
@@ -2779,11 +3103,9 @@ impl Desktop {
                     geometry,
                     phase_segments,
                     chosen,
-                    if task.origin == TaskOrigin::Automatic {
-                        task_session_color(p)
-                    } else {
-                        task_engineering_color(p)
-                    },
+                    task_category_color,
+                    task_bar_color,
+                    task_band,
                     directory_width,
                     f32::from(
                         ruler_bounds_reader
@@ -2860,6 +3182,30 @@ impl Desktop {
                         clock_with_date(process_end),
                         label("tasksTimeline.processAttribution")
                     );
+                    // 进程行副标题：PID + 占用摘要（CPU 时间 + 内存峰值），空串只留 PID。
+                    let process_load = process_load_summary(process);
+                    let process_detail = if process_load.is_empty() {
+                        format!("PID {}", process.pid)
+                    } else {
+                        format!("PID {} · {process_load}", process.pid)
+                    };
+                    // 色块按该进程估算功耗着色；没有实测能耗时沿用进程分类色。
+                    let process_category_color = task_process_color(p);
+                    let process_bar_color = process_average_watts(process)
+                        .and_then(|watts| bar_power_color(p, watts))
+                        .unwrap_or(process_category_color);
+                    let process_band =
+                        self.held.task_series.get().map_or_else(Vec::new, |series| {
+                            process_power_band(
+                                p,
+                                series,
+                                task_id,
+                                process,
+                                process.first_seen,
+                                process_end,
+                                process_category_color,
+                            )
+                        });
                     lanes = lanes.child(
                         self.timeline_row(
                             SharedString::from(format!(
@@ -2869,11 +3215,13 @@ impl Desktop {
                             26. + lineage_depth(process, &task.processes).min(28.),
                             process.path.as_deref(),
                             process.name.clone(),
-                            format!("PID {}", process.pid),
+                            process_detail,
                             geometry,
                             Vec::new(),
                             process_chosen,
-                            task_process_color(p),
+                            process_category_color,
+                            process_bar_color,
+                            process_band,
                             directory_width,
                             f32::from(
                                 ruler_bounds_reader
@@ -6334,6 +6682,8 @@ impl Desktop {
         phase_segments: Vec<(f32, f32)>,
         chosen: bool,
         color: Hsla,
+        bar_color: Hsla,
+        power_band: PowerBand,
         directory_width: f32,
         plot_width: f32,
         task_id: u64,
@@ -6478,6 +6828,25 @@ impl Desktop {
                         edge_times.map(|(start, end)| format_duration(end.saturating_sub(start)));
                     let start_text = edge_times.map(|(start, _)| clock(start));
                     let end_text = edge_times.map(|(_, end)| clock(end));
+                    // 色块太窄时看不出色带，改用整条平均功耗色，避免细条变淡。
+                    let power_band = if visible_width >= 12. {
+                        power_band
+                    } else {
+                        Vec::new()
+                    };
+                    // 有色带覆盖时底色只留淡淡的分类色，由色带主导功耗颜色。
+                    let has_band = !power_band.is_empty();
+                    let (base_from, base_to) = if has_band {
+                        (
+                            if chosen { 0.16 } else { 0.08 },
+                            if chosen { 0.10 } else { 0.05 },
+                        )
+                    } else {
+                        (
+                            if chosen { 0.46 } else { 0.25 },
+                            if chosen { 0.27 } else { 0.13 },
+                        )
+                    };
                     let bar = div()
                         .absolute()
                         .top(px(4.))
@@ -6488,16 +6857,17 @@ impl Desktop {
                         .rounded(px(5.))
                         .bg(linear_gradient(
                             90.,
-                            linear_color_stop(color.opacity(if chosen { 0.46 } else { 0.25 }), 0.),
-                            linear_color_stop(color.opacity(if chosen { 0.27 } else { 0.13 }), 1.),
+                            linear_color_stop(bar_color.opacity(base_from), 0.),
+                            linear_color_stop(bar_color.opacity(base_to), 1.),
                         ))
                         .border_1()
-                        .border_color(color.opacity(if chosen { 0.82 } else { 0.4 }))
+                        .border_color(bar_color.opacity(if chosen { 0.82 } else { 0.4 }))
                         .child(
                             canvas(
                                 |bounds, _, _| bounds,
                                 move |bounds, _, window, _| {
-                                    paint_diagonal_hatch(window, bounds, color);
+                                    paint_power_band(window, bounds, &power_band, chosen);
+                                    paint_diagonal_hatch(window, bounds, bar_color);
                                 },
                             )
                             .absolute()
@@ -7352,11 +7722,43 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        DIRECTORY_DEFAULT_WIDTH, DIRECTORY_MAX_WIDTH, DIRECTORY_MIN_WIDTH, Palette, TaskOverview,
-        TaskView, TimeWindow, TrackedProcess, clamp_directory_width, minor_tick_step,
-        snap_range_move, snap_to_points, tick_color, tick_label_color, timeline_snap_points,
+        DIRECTORY_DEFAULT_WIDTH, DIRECTORY_MAX_WIDTH, DIRECTORY_MIN_WIDTH, Hsla, Palette,
+        TaskOverview, TaskResourceSample, TaskView, TimeWindow, TrackedProcess, bar_power_color,
+        clamp_directory_width, minor_tick_step, power_band_from_samples, snap_range_move,
+        snap_to_points, tick_color, tick_label_color, timeline_snap_points,
     };
     use argus_app::tasks_timeline::TaskPhase;
+
+    /// 构造一份显式带功耗热力色的调色板，避免依赖主题上下文。
+    fn power_palette() -> Palette {
+        Palette {
+            cpu: Hsla {
+                h: 0.55,
+                s: 0.8,
+                l: 0.5,
+                a: 1.0,
+            },
+            heat: Hsla {
+                h: 0.1,
+                s: 0.9,
+                l: 0.5,
+                a: 1.0,
+            },
+            danger: Hsla {
+                h: 0.0,
+                s: 0.9,
+                l: 0.5,
+                a: 1.0,
+            },
+            muted: Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.5,
+                a: 1.0,
+            },
+            ..Palette::default()
+        }
+    }
 
     #[test]
     fn zoomed_in_ruler_keeps_minor_ticks_between_major_ticks() {
@@ -7439,5 +7841,85 @@ mod tests {
             clamp_directory_width(f32::NAN, 1180.),
             DIRECTORY_DEFAULT_WIDTH
         );
+    }
+
+    #[test]
+    fn power_band_splits_by_sample_power_and_keeps_gaps_as_fallback() {
+        let p = power_palette();
+        let fallback = p.muted;
+        let samples = vec![
+            TaskResourceSample {
+                at: 1_000,
+                cpu_watts: Some(0.1),
+                ..TaskResourceSample::default()
+            },
+            TaskResourceSample {
+                at: 2_000,
+                cpu_watts: Some(40.0),
+                ..TaskResourceSample::default()
+            },
+            TaskResourceSample {
+                at: 3_000,
+                gpu_watts: Some(20.0),
+                gap_before: true,
+                ..TaskResourceSample::default()
+            },
+        ];
+        let band = power_band_from_samples(p, &samples, 1_000, 4_000, fallback);
+        assert_eq!(band.len(), 3);
+        assert_eq!((band[0].0, band[0].1), (0.0, 1.0 / 3.0));
+        assert_eq!(Some(band[0].2), bar_power_color(p, 0.1));
+        // 第三个样本带 gap_before，其前一区间为记录缺口，沿用兜底色。
+        assert_eq!((band[1].0, band[1].1), (1.0 / 3.0, 2.0 / 3.0));
+        assert_eq!(band[1].2, fallback);
+        assert_eq!((band[2].0, band[2].1), (2.0 / 3.0, 1.0));
+        assert_eq!(Some(band[2].2), bar_power_color(p, 20.0));
+    }
+
+    #[test]
+    fn power_band_merges_same_watts_and_caps_segment_count() {
+        let p = power_palette();
+        let fallback = p.muted;
+        let same = vec![
+            TaskResourceSample {
+                at: 1_000,
+                cpu_watts: Some(1.0),
+                ..TaskResourceSample::default()
+            },
+            TaskResourceSample {
+                at: 2_000,
+                cpu_watts: Some(1.0),
+                ..TaskResourceSample::default()
+            },
+        ];
+        assert_eq!(
+            power_band_from_samples(p, &same, 1_000, 3_000, fallback).len(),
+            1
+        );
+        let many: Vec<TaskResourceSample> = (0..200)
+            .map(|index| TaskResourceSample {
+                at: 1_000 + index * 10,
+                cpu_watts: Some(index as f64 * 0.1),
+                ..TaskResourceSample::default()
+            })
+            .collect();
+        let band = power_band_from_samples(p, &many, 1_000, 3_000, fallback);
+        assert!(band.len() <= 64);
+        assert!(band.iter().all(|(start, end, _)| end > start));
+        assert!(power_band_from_samples(p, &[], 1_000, 3_000, fallback).is_empty());
+    }
+
+    #[test]
+    fn bar_power_color_moves_from_cool_to_hot() {
+        let p = power_palette();
+        let low = bar_power_color(p, 0.06).unwrap();
+        let mid = bar_power_color(p, 2.0).unwrap();
+        let high = bar_power_color(p, 45.0).unwrap();
+        // 低功耗贴近青蓝，中段琥珀，高功耗贴近红色；色相逐级降低。
+        assert!((low.h - p.cpu.h).abs() < 0.02);
+        assert!((high.h - p.danger.h).abs() < 0.02);
+        assert!(low.h > mid.h && mid.h > high.h);
+        assert_eq!(bar_power_color(p, 0.0), None);
+        assert_eq!(bar_power_color(p, f64::NAN), None);
     }
 }
