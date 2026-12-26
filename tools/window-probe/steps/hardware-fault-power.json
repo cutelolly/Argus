@@ -1,0 +1,21 @@
+{
+  "about": "核对硬件中心新添加的两处 UI：主板故障指示灯（Debug LED 部件，3D 模型上的标注在有 POST 码时显示 POST 码与对应子系统，无码时显示未知）与逐硬件自检面板中主板条目的电源状态 fact（交流电源 / 充电中 / 电池供电·百分比·剩余时间）及 POST 故障码 fact。模拟快照与设备树使用虚构的 Contoso 硬件，不读取真实设备。",
+  "window": [1400, 900],
+  "steps": [
+    { "control": { "page": "hardware", "motion": "off", "pointerOutside": true }, "inspect": "layout", "label": "overviewNoPostCode", "capture": "fault-led-no-postcode",
+      "expect": { "hardware.parts": 69, "hardware.partNames.debug_led": "主板故障指示灯", "hardware.partReadings.debug_led": "未知" } },
+    { "control": { "sample": { "set": { "/hardware/cpuSensors/postCode": 32 } } }, "inspect": "layout", "label": "overviewWithPostCode", "capture": "fault-led-with-postcode",
+      "expect": { "hardware.partReadings.debug_led": "POST 20 · CPU" } },
+    { "control": { "clickAnchor": "hardware-selfcheck-start", "pointerOutside": true }, "inspect": "layout", "label": "selfcheckOpen", "expect": { "hardware.selfCheckOpen": true } },
+    { "control": { "clickAnchor": "hardware-selfcheck-run", "pointerOutside": true }, "inspect": "layout", "label": "selfcheckReport",
+      "expect": { "hardware.selfCheck.total": 19, "hardware.selfCheck.pass": 13, "hardware.selfCheck.warn": 4, "hardware.selfCheck.fail": 1, "hardware.selfCheck.skipped": 1 } },
+    { "control": { "wheel": { "x": 700, "y": 400, "lines": 60 } }, "wait": 250 },
+    { "control": { "wheel": { "x": 1218, "y": 400, "lines": -12 } }, "wait": 250 },
+    { "control": { "clickAnchor": "hardware-audit-cpu", "pointerOutside": true }, "inspect": "layout", "label": "auditExpanded", "capture": "hardware-audit-cpu",
+      "expect": { "hardware.hardwareAudit.total": 8, "hardware.expandedAudit": "cpu" } },
+    { "control": { "wheel": { "x": 1218, "y": 400, "lines": -20 } }, "wait": 250 },
+    { "control": { "clickAnchor": "hardware-audit-board", "pointerOutside": true }, "inspect": "layout", "label": "boardAuditExpanded", "capture": "board-audit-postcode-power",
+      "expect": { "hardware.expandedAudit": "board", "hardware.hardwareAudit.items.7.id": "board", "hardware.hardwareAudit.items.7.facts": 8 } },
+    { "control": { "wheel": { "x": 1218, "y": 400, "lines": -4 } }, "wait": 250, "inspect": "layout", "label": "boardAuditScrolled", "capture": "board-audit-scrolled" }
+  ]
+}

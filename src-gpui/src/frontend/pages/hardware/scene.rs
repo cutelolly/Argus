@@ -3785,10 +3785,9 @@ pub(super) fn part_readings(
                     .find(|metric| metric.kind == BoardMetricKind::ChipsetCelsius)
             })
             .map(|metric| temperature_text(Some(metric.value))),
-        // The debug LED cluster shows the real POST checkpoint when the
-        // sensor service read one from port 0x80h, plus the subsystem that
-        // checkpoint belongs to. Without a real code it explains the range
-        // each lamp covers.
+        // 传感器服务从 0x80h 端口读到 POST 检查点时显示该检查码与其所属子系统；
+        // 未读取到（端口不可访问或 POST 正常完成）时显示未知，避免把默认范围文案
+        // 误当成部件当前状态。
         PartId::DebugLed => {
             let post_code = sensors.and_then(|sensors| sensors.post_code);
             match post_code {
@@ -3796,7 +3795,7 @@ pub(super) fn part_readings(
                     "POST {code:02X} · {}",
                     argus_view_logic::hardware_scene::post_code_subsystem(code)
                 )),
-                None => Some(label("hardware.part.debugLedRange")),
+                None => Some(label("hardware.state.unknown")),
             }
         }
         _ => None,
