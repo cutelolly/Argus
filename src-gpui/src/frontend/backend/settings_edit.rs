@@ -16,7 +16,7 @@ use std::time::Duration;
 use argus_core::rules::ProcessRule;
 
 use crate::app_command::{AppCommand, RequestMeta};
-use crate::settings::{Settings, UpdateChannel, UpdateRoute};
+use crate::settings::{Settings, UpdateChannel, UpdateSource};
 
 /// Makes the command that saves a change to a group of settings, from the
 /// settings held as it is sent: none when they hold the change already.
@@ -143,34 +143,34 @@ pub(in crate::frontend) fn quit(in_flight: bool, waiting: usize, waited: Duratio
     }
 }
 
-/// One of the update settings, which a single command saves together.
+/// 一次保存的一组更新设置（自动检查、频道、更新源、自定义地址）。
 pub(in crate::frontend) enum UpdateChange {
     Check(bool),
     Channel(UpdateChannel),
-    Route(UpdateRoute),
-    Proxy(String),
+    Source(UpdateSource),
+    Url(String),
 }
 
-/// Saves the update settings with `change` made to them; nothing when they
-/// are so already (the proxy typed again, say).
+/// 按 `change` 修改并保存更新设置；与当前值相同则什么也不发送（例如重复保存
+/// 同一个自定义地址）。
 pub(in crate::frontend) fn update_settings(change: UpdateChange) -> SettingsEdit {
     Box::new(move |held: &Settings| {
         let mut check = held.update_check;
         let mut channel = held.update_channel;
-        let mut route = held.update_route;
-        let mut proxy = held.update_proxy.clone();
+        let mut source = held.update_source;
+        let mut url = held.update_url.clone();
         match change {
             UpdateChange::Check(to) => check = to,
             UpdateChange::Channel(to) => channel = to,
-            UpdateChange::Route(to) => route = to,
-            UpdateChange::Proxy(to) => proxy = to,
+            UpdateChange::Source(to) => source = to,
+            UpdateChange::Url(to) => url = to,
         }
-        if (check, channel, route, proxy.as_str())
+        if (check, channel, source, url.as_str())
             == (
                 held.update_check,
                 held.update_channel,
-                held.update_route,
-                held.update_proxy.as_str(),
+                held.update_source,
+                held.update_url.as_str(),
             )
         {
             return Err(Held::Same);
@@ -178,17 +178,16 @@ pub(in crate::frontend) fn update_settings(change: UpdateChange) -> SettingsEdit
         Ok(AppCommand::SetUpdateSettings {
             check,
             channel,
-            route,
-            proxy,
+            source,
+            url,
         })
     })
 }
 
-/// Saves the proxy typed in the box; nothing for an empty box. The proxy
-/// saved typed again saves nothing either, told as it is sent.
-pub(in crate::frontend) fn typed_proxy(typed: &str) -> Option<SettingsEdit> {
-    let proxy = typed.trim();
-    (!proxy.is_empty()).then(|| update_settings(UpdateChange::Proxy(proxy.to_owned())))
+/// 保存输入框里填写的自定义更新地址；空内容不发送。
+pub(in crate::frontend) fn typed_update_url(typed: &str) -> Option<SettingsEdit> {
+    let url = typed.trim();
+    (!url.is_empty()).then(|| update_settings(UpdateChange::Url(url.to_owned())))
 }
 
 /// Saves the background intervals with `ms` as how often the data is sampled
@@ -274,7 +273,7 @@ mod tests {
 
     use super::{
         AppCommand, ProcessRule, QUIT_WAIT, Quit, RequestMeta, Settings, SettingsQueue,
-        UpdateChange, UpdateChannel, UpdateRoute, add_rule, background_intervals, quit, rules,
+        UpdateChange, UpdateChannel, UpdateSource, add_rule, background_intervals, quit, rules,
         update_settings,
     };
 
@@ -285,13 +284,13 @@ mod tests {
             AppCommand::SetUpdateSettings {
                 check,
                 channel,
-                route,
-                proxy,
+                source,
+                url,
             } => {
                 settings.update_check = check;
                 settings.update_channel = channel;
-                settings.update_route = route;
-                settings.update_proxy = proxy;
+                settings.update_source = source;
+                settings.update_url = url;
             }
             AppCommand::SetBackgroundIntervals { minimized, tray } => {
                 settings.minimized_interval = minimized;
@@ -334,7 +333,7 @@ mod tests {
         let mut queue = SettingsQueue::default();
         for edit in [
             update_settings(UpdateChange::Channel(UpdateChannel::Beta)),
-            update_settings(UpdateChange::Route(UpdateRoute::Direct)),
+            update_settings(UpdateChange::Source(UpdateSource::Custom)),
             background_intervals("minimized", 10_000),
             background_intervals("tray", 30_000),
         ] {
@@ -342,8 +341,8 @@ mod tests {
         }
         answered(&mut queue, &mut held);
         assert_eq!(
-            (held.update_channel, held.update_route),
-            (UpdateChannel::Beta, UpdateRoute::Direct)
+            (held.update_channel, held.update_source),
+            (UpdateChannel::Beta, UpdateSource::Custom)
         );
         assert_eq!(
             (held.minimized_interval, held.tray_interval),
@@ -450,30 +449,28 @@ mod tests {
         assert_eq!(held.rules.len(), 1);
     }
 
-    /// The saved proxy A, then B typed while another settings command is in
-    /// flight, and A again: A is the proxy held as it is typed, not the one
-    /// held as it is sent after B, so it is saved. With nothing in flight,
-    /// the saved proxy typed again saves nothing.
+    /// 已保存的地址 A、输入 B 后又改回 A：A 在输入时是当时保存的值，因此会
+    /// 在 B 之后再次保存；没有在途命令时重复输入已保存的地址不发送命令。
     #[test]
-    fn the_proxy_typed_back_is_saved_after_another() {
-        let saved = "http://proxy-a.example:8080";
+    fn the_update_url_typed_back_is_saved_after_another() {
+        let saved = "https://example.org/updates";
         let mut held = Settings {
-            update_proxy: saved.into(),
+            update_url: saved.into(),
             ..Settings::default()
         };
         let mut queue = SettingsQueue::default();
-        assert!(super::typed_proxy("  ").is_none());
-        let again = super::typed_proxy(saved).unwrap();
+        assert!(super::typed_update_url("  ").is_none());
+        let again = super::typed_update_url(saved).unwrap();
         assert!(matches!(
             queue.ask(again, &held, false),
             Some(Err(super::Held::Same))
         ));
-        for typed in ["http://proxy-b.example:8080", saved] {
-            let edit = super::typed_proxy(typed).unwrap();
+        for typed in ["https://example.org/other", saved] {
+            let edit = super::typed_update_url(typed).unwrap();
             assert!(queue.ask(edit, &held, true).is_none());
         }
         assert!(answered(&mut queue, &mut held).is_empty());
-        assert_eq!(held.update_proxy, saved);
+        assert_eq!(held.update_url, saved);
     }
 
     /// A change that failed changed nothing held: the one after it saves its
@@ -494,7 +491,7 @@ mod tests {
         assert!(
             queue
                 .ask(
-                    update_settings(UpdateChange::Route(UpdateRoute::Direct)),
+                    update_settings(UpdateChange::Source(UpdateSource::GitHub)),
                     &held,
                     true
                 )
@@ -502,8 +499,8 @@ mod tests {
         );
         answered(&mut queue, &mut held);
         assert_eq!(
-            (held.update_channel, held.update_route),
-            (UpdateChannel::Stable, UpdateRoute::Direct)
+            (held.update_channel, held.update_source),
+            (UpdateChannel::Stable, UpdateSource::GitHub)
         );
     }
 

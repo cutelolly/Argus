@@ -76,6 +76,7 @@
   "updater": {
     "devBuild": "Les versions de développement ne vérifient pas les mises à jour.",
     "noPublicKey": "Cette version ne dispose pas de clé publique de signature des mises à jour. Les mises à jour ne peuvent pas être vérifiées.",
+    "manualDownload": "Pas de mise à jour automatique par défaut. Choisissez une source et une adresse de mise à jour dans Paramètres → Mises à jour, ou téléchargez et installez manuellement depuis github.com.",
     "proxyInvalid": "Adresse proxy invalide",
     "proxyNotHttps": "L’adresse proxy doit commencer par https://",
     "proxyQuery": "L’adresse du proxy ne doit contenir ni « ? » ni « # ».",

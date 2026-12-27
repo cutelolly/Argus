@@ -38,6 +38,7 @@
   },
   "pause": "Güncellemeleri duraklat",
   "resume": "Güncellemeleri sürdür",
+  "openUrlUnsupported": "Yalnızca https:// bağlantıları açılabilir.",
   "window": {
     "onTop": "Her zaman üstte",
     "onTopOff": "Her zaman üstte'yi kapat"

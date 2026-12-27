@@ -75,6 +75,7 @@
   "updater": {
     "devBuild": "Geliştirme derlemeleri güncellemeleri denetlemez.",
     "noPublicKey": "Bu derlemede güncelleme imzalama ortak anahtarı yapılandırılmamış; bu yüzden güncellemeler doğrulanamıyor.",
+    "manualDownload": "Varsayılan olarak otomatik güncelleme yapılmaz. Ayarlar → Güncellemeler bölümünden bir güncelleme kaynağı ve adresi seçin ya da github.com adresinden indirip yükleyin.",
     "proxyInvalid": "Geçersiz proxy adresi",
     "proxyNotHttps": "Proxy adresi https:// ile başlamalı",
     "proxyQuery": "Proxy adresi ? veya # içeremez",

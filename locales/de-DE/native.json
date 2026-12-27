@@ -75,6 +75,7 @@
   "updater": {
     "devBuild": "Dev-Builds suchen nicht nach Updates.",
     "noPublicKey": "Für diese Version ist kein öffentlicher Schlüssel zur Prüfung der Updatesignatur konfiguriert. Updates können nicht überprüft werden.",
+    "manualDownload": "Standardmäßig keine automatischen Updates. Wählen Sie unter Einstellungen → Updates eine Update-Quelle und -Adresse oder laden Sie sie manuell von github.com herunter.",
     "proxyInvalid": "Ungültige Proxy-Adresse",
     "proxyNotHttps": "Die Proxy-Adresse muss mit https:// beginnen",
     "proxyQuery": "Die Proxy-Adresse darf weder „?“ noch „#“ enthalten.",

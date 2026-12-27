@@ -3,7 +3,7 @@ use argus_app::commands as app_commands;
 use super::HostShellPort;
 use super::settings::settings_view;
 use crate::native_runtime::Host;
-use crate::settings::{SettingsView, UpdateChannel, UpdateRoute};
+use crate::settings::{SettingsView, UpdateChannel, UpdateSource};
 use crate::updater::{self, UpdateStatus};
 
 pub fn update_status(app: &Host) -> UpdateStatus {
@@ -22,34 +22,38 @@ pub fn install_update(app: &Host) -> Result<(), updater::InstallError> {
     updater::install(app)
 }
 
+/// 保存更新设置。自定义地址必须是 https；只有用户开启自动检查且已完成引导时，
+/// 修改来源或开启自动检查才会立刻发起一次检查。
 pub fn set_update_settings(
     app: &Host,
     check: bool,
     channel: UpdateChannel,
-    route: UpdateRoute,
-    proxy: String,
+    source: UpdateSource,
+    url: String,
 ) -> Result<SettingsView, String> {
-    let proxy = updater::normalize_proxy(&proxy)?;
+    let url = updater::normalize_update_url(&url)?;
     let store = app.settings();
-    let previous = store.get().update_channel;
+    let mut changed = false;
+    let mut look = false;
     store
         .update(|s| {
+            changed =
+                s.update_channel != channel || s.update_source != source || s.update_url != url;
+            let was_check = s.update_check;
             s.update_check = check;
             s.update_channel = channel;
-            s.update_route = route;
-            s.update_proxy = proxy;
+            s.update_source = source;
+            s.update_url = url;
+            look = updater::unasked_checks_allowed(check, s.onboarding)
+                && (changed || (!was_check && check));
         })
         .map_err(|e| argus_core::os_message::io_error(&e))?;
-    // A downloaded update, and what a check under way finds, belong to the
-    // old channel. Look at the new one now only where checks unasked for
-    // may run (automatic checks on, onboarding behind); otherwise "Check
-    // now" is the request.
-    if previous != channel {
+    if changed {
         updater::reset(app);
-        if updater::unasked_checks_allowed(check, store.get().onboarding) {
-            let handle = app.clone();
-            crate::async_runtime::spawn(async move { updater::check(&handle).await });
-        }
+    }
+    if look {
+        let handle = app.clone();
+        crate::async_runtime::spawn(async move { updater::check(&handle).await });
     }
     Ok(settings_view(app))
 }

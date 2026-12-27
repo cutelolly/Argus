@@ -612,6 +612,18 @@
       "desc": "Mientras la ventana está oculta en la bandeja o no está en primer plano, una notificación de Windows avisa de las nuevas versiones. Haga clic en ella para ver las novedades. Si se desactiva, solo la ventana muestra el aviso.",
       "manual": "La búsqueda automática de actualizaciones está desactivada: las nuevas versiones solo se anuncian tras hacer clic en «Buscar actualizaciones».",
       "trayHidden": "El icono de la bandeja está oculto: las nuevas versiones se anuncian en la ventana al abrirla."
+    },
+    "source": {
+      "label": "Origen de actualizaciones",
+      "desc": "Elige de dónde leer el manifiesto de actualización; una dirección personalizada puede apuntar a tu propio espejo o proxy y debe usar https.",
+      "auto": "Automático (GitHub, espejo oficial)",
+      "github": "Solo GitHub",
+      "mirror": "Solo espejo oficial",
+      "custom": "Dirección personalizada"
+    },
+    "address": {
+      "label": "Dirección de actualización personalizada",
+      "desc": "Una dirección https del manifiesto de actualización (por ejemplo, https://example.com/latest-v2.json) o una dirección base que sirva los archivos del manifiesto; solo se usa cuando el origen es una dirección personalizada."
     }
   },
   "about": {

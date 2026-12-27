@@ -38,6 +38,7 @@
   },
   "pause": "השהה עדכונים",
   "resume": "המשך עדכונים",
+  "openUrlUnsupported": "ניתן לפתוח קישורי https:// בלבד.",
   "window": {
     "onTop": "תמיד למעלה",
     "onTopOff": "כבה את \"תמיד למעלה\""

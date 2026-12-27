@@ -53,11 +53,27 @@ pub(crate) fn ignored_pointer(message: u32) -> LRESULT {
     })
 }
 
+/// 只允许打开 https 链接与固定的 Windows 安全中心 URI：避免把用户可控字符串
+/// 交给 shell 打开本地文件或其他自定义协议。
+fn allowed_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    const SCHEME: &[u8] = b"https://";
+    if url.len() > SCHEME.len() && url.as_bytes()[..SCHEME.len()].eq_ignore_ascii_case(SCHEME) {
+        return true;
+    }
+    url.eq_ignore_ascii_case("windowsdefender://")
+}
+
 /// Opens a web address in the default browser, from a command thread. The
 /// shell hands it to the browser directly: a new `explorer.exe` process
 /// would start first and pass it on to the running shell, a noticeable wait
 /// before the page appears.
 pub fn open_url(url: &str) -> Result<(), String> {
+    if !allowed_url(url) {
+        return Err(argus_core::tr!("shell.openUrlUnsupported"));
+    }
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
@@ -420,7 +436,25 @@ unsafe extern "system" fn foreground_changed(
 
 #[cfg(test)]
 mod toggle_tests {
-    use super::active_before;
+    use super::{active_before, allowed_url};
+
+    #[test]
+    fn only_https_addresses_are_opened() {
+        assert!(allowed_url(
+            "https://github.com/Ray-lea/Argus/releases/latest"
+        ));
+        assert!(allowed_url("HTTPS://example.com/path?q=1"));
+        assert!(allowed_url("windowsdefender://"));
+        assert!(allowed_url("WindowsDefender://"));
+        assert!(!allowed_url("windowsdefender://network"));
+        assert!(!allowed_url("http://example.com/"));
+        assert!(!allowed_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!allowed_url("javascript:alert(1)"));
+        assert!(!allowed_url("ms-settings:about"));
+        assert!(!allowed_url("https://"));
+        assert!(!allowed_url("https://example.com/with space"));
+        assert!(!allowed_url("https://example.com/\ncalc.exe"));
+    }
 
     #[test]
     fn a_click_on_the_taskbar_hides_the_window_that_was_active_before_it() {

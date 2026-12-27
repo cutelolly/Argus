@@ -395,10 +395,10 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::SetUpdateSettings {
             check,
             channel,
-            route,
-            proxy,
+            source,
+            url,
         } => Ok(AppReply::Settings(commands::set_update_settings(
-            host, check, channel, route, proxy,
+            host, check, channel, source, url,
         )?)),
         AppCommand::OpenReleasePage { version } => {
             commands::open_release_page(version)?;

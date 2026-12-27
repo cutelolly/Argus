@@ -2,12 +2,14 @@
 # commands, author reply transitions, links between reports of the same
 # hardware, missing UI screenshot notices, and duplicate added-file warnings.
 #
-# Why `pull_request_target` is safe here: `actions/checkout` checks out only
-# three triage scripts from the default branch (`persist-credentials: false`,
-# no `ref` override) and never checks out or runs any code from the pull
-# request itself. The script only reads pull request metadata and file lists
-# from the event JSON file and the GitHub API, and user-supplied text is never
-# interpolated into shell commands.
+# Why `pull_request_target` is safe here: `actions/checkout` is pinned to
+# `github.sha`, which for `pull_request_target` is the last commit of the pull
+# request's base branch (never the PR head), and checks out only three triage
+# scripts (`persist-credentials: false`, single commit). No code from the pull
+# request itself is checked out or run. The script only reads pull request
+# metadata and file lists from the event JSON file and the GitHub API, spawns
+# no child processes, and user-supplied text is never interpolated into shell
+# commands.
 name: Issue triage
 
 on:
@@ -74,6 +76,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # pull_request_target 的 github.sha 是 PR 基分支的提交，不会检出 PR 头部的代码。
+          ref: ${{ github.sha }}
+          fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
             scripts/issue-triage.mjs

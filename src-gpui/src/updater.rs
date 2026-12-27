@@ -1,26 +1,17 @@
-//! In-app updates from GitHub Releases.
+//! 应用内更新：读取更新清单、校验签名并安装更新包。
 //!
-//! A background thread checks a minute after start and then daily. An update
-//! is downloaded right away but installed only when the user asks, because
-//! installing exits Argus. Each channel has a manifest attached to the latest
-//! stable release (`latest.json`, `beta.json`, written by the release
-//! workflow), fetched from GitHub, the official mirror, or a GitHub proxy. The
-//! installer must carry a signature from the key in resources/app.json that also
-//! covers its version (the trusted comment's `version:`), so a proxy can
-//! withhold an update but not alter or downgrade one. Builds that list
-//! post-quantum keys also check the ML-DSA signature beside it
-//! (update_signature.rs). The release notes the update dialog shows are signed
-//! the same way; notes that fail the check are not shown. From 0.9.0 the
-//! checks read `latest-v2.json` (`beta-v2.json`), which lists the notes by
-//! language instead of carrying them: once a newer release is found, the file
-//! of the interface's language (`release-notes.<locale>.json`) is downloaded
-//! from that release. latest.json stays for earlier copies, which take 512 KiB
-//! of notes at most, and for sources without the new manifest.
+//! 默认不自动更新：只有用户在设置中开启自动检查后，后台线程才会在启动一分钟后
+//! 检查并每日复查。更新源可选自动（GitHub 与官方镜像）、仅 GitHub、仅官方镜像
+//! 或用户填写的自定义地址（清单 URL 或基础地址，仅支持 https）。安装包必须带有
+//! resources/app.json 中公钥的签名且覆盖其版本号，因此更新源可以暂不提供更新，
+//! 但不能篡改或降级。配置了后量子公钥的构建还会校验 ML-DSA 签名
+//! （update_signature.rs）。更新对话框展示的更新日志同样带签名，校验失败的不会
+//! 显示。0.9.0 起清单使用 `latest-v2.json`（`beta-v2.json`），按语言列出更新
+//! 日志：找到新版本后再下载界面语言对应的 `release-notes.<locale>.json`；
+//! `latest.json` 保留给旧版副本与还没有新清单的更新源。
 //!
-//! A downloaded installer is kept in the app's local data folder together
-//! with what the dialog shows about it, so it survives a restart. It is
-//! checked again when Argus starts and right before it runs, and removed once
-//! its version is installed.
+//! 已下载的安装包连同对话框展示的信息保存在应用本地数据目录，重启后仍然有效；
+//! 启动时与运行前都会再次校验签名，安装完成后删除。
 
 use std::borrow::Cow;
 use std::fs;
@@ -28,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::native_runtime::{Host, HostEvent, Url};
+use crate::native_runtime::{Host, HostEvent};
 use crate::update_signature::{SIGNATURE, Signatures, TrustedKeys, verify_update};
 use crate::update_state::{Inner, Ready};
 pub use crate::update_state::{InstallError, ReleaseEntry, UpdatePhase, UpdateStatus, Updates};
@@ -36,39 +27,37 @@ use crate::update_transport::{Error, Update};
 use argus_core::tr;
 use argus_update_signature::{Arch, Artifact};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-use crate::settings::{UpdateChannel, UpdateRoute};
+use crate::settings::{UpdateChannel, UpdateSource};
 
-/// The upstream repository and its official release distribution hosts.
+/// 上游仓库与官方发布地址。
 pub(crate) const REPO: &str = "https://github.com/Ray-lea/Argus";
 const OFFICIAL_FEEDS: &str = "https://update.argustask.com";
 const OFFICIAL_DOWNLOADS: &str = "https://dl.argustask.com";
-/// Public GitHub proxies that served release downloads byte for byte when
-/// they were picked (2026-10). They come and go; users can enter their own.
-pub use argus_app::config::PROXY_PRESETS;
-/// Passed to the app the installer relaunches.
+/// 传给安装包重新启动的应用的参数。
 pub const UPDATED_ARG: &str = "--updated";
-/// Left by an update started while the window was hidden: the relaunched app
-/// stays in the tray.
+/// 窗口隐藏时启动的更新留下的标记：
+/// 重新启动的应用停留在托盘。
 const RELAUNCH_HIDDEN: &str = "relaunch-hidden";
-/// The kept installer and what is known about it, in the app's local data folder.
+/// 保留的安装包及其已知信息，存放在应用本地数据目录。
 const UPDATES_DIR: &str = "updates";
 const PENDING: &str = "pending.json";
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 
-/// Whether a check the user did not ask for may run: the daily one, or one
-/// after a channel change. Only once the user has been through onboarding at
-/// least once (finished or skipped) and left automatic checks on. Any
-/// finished onboarding counts, not only the current version: a later
-/// onboarding version must not stop the checks of a user who stays in the
-/// tray and does not open the window to see it. "Check now" does not use
-/// this, so it still runs during onboarding and with automatic checks off.
+/// 用户未主动发起的检查是否可以运行：每日检查或切换频道后的检查。
+/// 只有在用户至少完成过一次引导流程（完成或跳过）
+/// 且保持开启自动检查时才可以。
+/// 任何已完成的引导流程都算，不限于当前版本：
+/// 较新的引导版本不得阻止留在托盘中、不打开窗口查看的用户进行检查。
+/// "立即检查"不经过这里，
+/// 因此在引导流程期间或关闭自动检查时仍可运行。
 pub(crate) fn unasked_checks_allowed(update_check: bool, onboarding_completed: u32) -> bool {
     update_check && onboarding_completed > 0
 }
 
-/// A background check runs when checks unasked for may, and its time has come.
+/// 当允许未主动发起的检查且已到时间时，运行后台检查。
 fn background_check_due(
     update_check: bool,
     onboarding_completed: u32,
@@ -84,18 +73,18 @@ const RETRY_AFTER_MS: i64 = 6 * 3600 * 1000;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
-/// Bounds on the release notes: as a manifest carries them (the manifest
-/// itself stays within 2 MiB) or as a language's file holds them. Copies
-/// before 0.9 take 512 KiB at most, which latest.json keeps to.
+/// 更新内容的长度上限：清单携带的更新内容（清单本身不超过 2 MiB）或
+/// 某语言文件中的更新内容。0.9 之前的副本最多接受 512 KiB，
+/// latest.json 也保持在此限制内。
 const MAX_NOTES_BYTES: usize = 4 * 1024 * 1024;
-/// A language's file holds the notes as text in JSON, with their signatures.
+/// 语言文件以 JSON 文本形式保存更新内容及其签名。
 pub(crate) const MAX_NOTES_FILE_BYTES: usize = 2 * MAX_NOTES_BYTES;
 const NOTES_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RELEASES: usize = 50;
 
-/// Release notes as a manifest carries them (`argus` in latest.json) or a
-/// language's file holds them (`release-notes.<locale>.json`): the exact
-/// text that was signed, and its signatures.
+/// 清单携带的更新内容（latest.json 中的 `argus`）或语言文件
+/// （`release-notes.<locale>.json`）中的更新内容：被签名的确切文本
+/// 及其签名。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SignedNotes {
@@ -108,43 +97,43 @@ pub(crate) struct SignedNotes {
 #[derive(Deserialize)]
 struct NotesPayload {
     version: String,
-    /// The language of a language's file, whose entries are in it already;
-    /// the notes a manifest carries have none.
+    /// 语言文件的语言，其中的条目已使用该语言；
+    /// 清单携带的更新内容没有语言。
     #[serde(default)]
     locale: Option<String>,
     releases: Vec<ReleaseEntry>,
 }
 
-/// The notes of a language's file last taken up, so that the daily check of
-/// a release still offered does not download them again.
+/// 最近采用的某语言文件的更新内容，这样每日检查仍提供的版本时
+/// 不会再次下载它们。
 struct SplitNotes {
     version: String,
     locale: String,
-    /// The languages the release has files for (the manifest's `notes`), to
-    /// download another one when the interface language changes.
+    /// 该版本提供文件的语言（清单的 `notes`），用于在界面语言变化时
+    /// 下载另一种语言的文件。
     listed: Vec<String>,
     signed: SignedNotes,
     releases: Vec<ReleaseEntry>,
 }
 static SPLIT_NOTES: Mutex<Option<SplitNotes>> = Mutex::new(None);
 
-/// A downloaded installer kept for later, saved as `pending.json`.
+/// 保留待用的已下载安装包，保存为 `pending.json`。
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pending {
     version: String,
     channel: UpdateChannel,
-    /// The installer's file name in the updates folder.
+    /// 安装包在 updates 文件夹中的文件名。
     file: String,
     signature: String,
-    /// Kept by releases that check post-quantum signatures; older records have none.
+    /// 由检查后量子签名的版本保存；较旧的记录没有此项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pq_signature: Option<String>,
     date: Option<i64>,
     signed_notes: Option<SignedNotes>,
     source: Option<String>,
-    /// When `signed_notes` came from a language's file: the languages the
-    /// release has files for. Records before 0.9 have none.
+    /// `signed_notes` 来自语言文件时：该版本提供文件的语言。
+    /// 0.9 之前的记录没有此项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notes_locales: Option<Vec<String>>,
 }
@@ -155,15 +144,15 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// What this machine's installer is signed as.
+/// 本机安装包使用的签名对象。
 const INSTALLER: Artifact = Artifact::Installer(Arch::current());
 
-/// Whether this image is a portable download rather than the installation:
-/// the installed argus.exe, or a copy made from it (an administrator start's,
-/// or the Task Manager replacement's), neither of which has the uninstaller
-/// beside it. A portable download stays portable wherever it runs, even beside
-/// another installation's uninstaller, and so does the Task Manager copy of
-/// one when Argus is not installed.
+/// 此镜像是否为便携版下载而非已安装的程序：
+/// 已安装的 argus.exe 或由它产生的副本
+/// （管理员启动的副本、任务管理器替换副本）
+/// 都不是便携版，它们旁边没有卸载程序。
+/// 便携版下载无论在哪里运行都保持便携，即使旁边有另一个安装的卸载程序，
+/// 未安装 Argus 时任务管理器副本也是如此。
 fn is_portable(id: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return true;
@@ -180,11 +169,11 @@ fn is_portable(id: &str) -> bool {
     )
 }
 
-/// `exe` is the installed image, an administrator copy of it, or a Task
-/// Manager interface copy while Argus is installed. A portable download sets
-/// the replacement up too: with no installation, the copy is the portable
-/// download's, and its installer would put a second Argus in Program Files
-/// while the portable download stays as it was.
+/// `exe` 是已安装的镜像、它的管理员副本，或在 Argus 已安装时的
+/// 任务管理器界面副本。便携版下载也会设置替换：
+/// 未安装时，该副本属于便携版下载，
+/// 其安装包会在 Program Files 中再装一个 Argus，
+/// 而便携版下载保持不变。
 fn installed_image(
     exe: &Path,
     installed: Option<&Path>,
@@ -204,8 +193,8 @@ fn installed_image(
     })
 }
 
-/// Read-only package check, before single-instance routing or a window.
-/// Exit 0 means an installed image, 1 a portable one.
+/// 只读的包检查，在单实例路由或创建窗口之前运行。
+/// 退出码 0 表示已安装的镜像，1 表示便携版。
 pub fn run_mode() -> Option<i32> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     args.first()
@@ -219,9 +208,9 @@ pub fn run_mode() -> Option<i32> {
         })
 }
 
-/// The updates of this run, and whether they are checked for (`start`).
-/// `settings_unread`: the saved settings could not be read at start
-/// (`SettingsStore::unread`).
+/// 本次运行的更新状态，以及是否检查更新（`start`）。
+/// `settings_unread`：启动时无法读取已保存的设置
+/// （`SettingsStore::unread`）。
 pub fn init_updates(identifier: &str, settings_unread: bool) -> (Updates, bool) {
     let portable = is_portable(identifier);
     let key_empty = argus_app::config::manifest()["updater"]["pubkey"]
@@ -239,8 +228,8 @@ pub fn init_updates(identifier: &str, settings_unread: bool) -> (Updates, bool) 
         portable,
         ..Default::default()
     };
-    // Only an installation that checks for updates has a kept installer to
-    // read back first (`start`).
+    // 只有会检查更新的安装才有保留的安装包需要先读回
+    // （`start`）。
     let restored = tokio::sync::watch::Sender::new(disabled.is_some() || portable);
     (
         Updates(Mutex::new(Inner::new(status)), restored),
@@ -248,11 +237,11 @@ pub fn init_updates(identifier: &str, settings_unread: bool) -> (Updates, bool) 
     )
 }
 
-/// Why this run looks for no update, as the updates card says it; None when
-/// it does. Settings that could not be read say whether to look, where from
-/// and through what: neither the checks nor the restoring of an installer
-/// an update kept (`restore`) go by the defaults, but wait for a later
-/// start to read them.
+/// 本次运行不查找更新的原因，与更新卡片显示的一致；查找时返回 None。
+/// 无法读取的设置决定是否查找、从哪里查找以及通过什么查找：
+/// 检查与恢复更新保留的安装包（`restore`）都不使用默认值，
+/// 而是等待之后的启动
+/// 来读取它们。
 fn disabled_reason(dev_build: bool, key_empty: bool, settings_unread: bool) -> Option<String> {
     if settings_unread {
         Some(tr!("app.settingsUnread"))
@@ -296,9 +285,9 @@ pub fn start(app: &Host) {
     );
 }
 
-/// Runs `work` on a thread from `builder`. Without that thread nothing reads
-/// the installer kept from the last run back (`restore`), so checks must not
-/// wait for it (`restored`).
+/// 在 `builder` 创建的线程上运行 `work`。如果没有该线程，
+/// 就没有人读回上次运行保留的安装包（`restore`），
+/// 因此检查不得等待它（`restored`）。
 fn spawn_worker(
     builder: std::thread::Builder,
     updates: &Updates,
@@ -332,8 +321,8 @@ fn update_status(app: &Host, f: impl FnOnce(&mut Inner)) {
     publish(app, &status);
 }
 
-/// Applies what a check of `generation` found, unless that no longer applies
-/// (`Inner::current`). Returns whether it did.
+/// 应用 `generation` 那次检查发现的结果，除非它已不再适用
+/// （`Inner::current`）。返回是否已应用。
 fn update_found(app: &Host, generation: u64, f: impl FnOnce(&mut Inner)) -> bool {
     let updates = app.updates();
     let status = {
@@ -348,9 +337,9 @@ fn update_found(app: &Host, generation: u64, f: impl FnOnce(&mut Inner)) -> bool
     true
 }
 
-/// Forgets a downloaded update, e.g. after switching channels; a check under
-/// way drops what it finds, and looks again only if a check is asked for
-/// meanwhile (`Inner::begin_check`).
+/// 忘记已下载的更新，例如切换频道后；进行中的检查会丢弃发现的结果，
+/// 只有在此期间再次请求检查时才会重新查找
+/// （`Inner::begin_check`）。
 pub fn reset(app: &Host) {
     let mut forgot = false;
     update_status(app, |inner| forgot = inner.reset());
@@ -363,7 +352,8 @@ pub fn reset(app: &Host) {
 enum ReleaseSource {
     GitHub,
     Official,
-    Proxy(String),
+    /// 用户填写的自定义更新地址：清单 URL（以 `.json` 结尾）或基础地址。
+    Custom(String),
 }
 
 impl ReleaseSource {
@@ -371,16 +361,16 @@ impl ReleaseSource {
         match self {
             Self::GitHub => "GitHub".into(),
             Self::Official => "argustask.com".into(),
-            Self::Proxy(prefix) => Url::parse(prefix)
+            Self::Custom(address) => Url::parse(address)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_else(|| "proxy".into()),
+                .unwrap_or_else(|| tr!("settings.update.source.custom")),
         }
     }
 
-    /// The manifest of `channel`: the one that lists the notes by language
-    /// (`split`, from 0.9.0), or the one that carries them (latest.json),
-    /// which every release has.
+    /// `channel` 的清单：按语言列出更新内容的清单（`split`，自 0.9.0 起），
+    /// 或直接携带更新内容的清单（latest.json），
+    /// 每个版本都有后者。
     fn manifest(&self, channel: UpdateChannel, split: bool) -> Result<Url, String> {
         let file = match (channel, split) {
             (UpdateChannel::Stable, false) => "latest.json",
@@ -389,12 +379,9 @@ impl ReleaseSource {
             (UpdateChannel::Beta, true) => "beta-v2.json",
         };
         match self {
-            Self::Official => via(&format!("{OFFICIAL_FEEDS}/{file}"), None),
-            Self::GitHub => via(&format!("{REPO}/releases/latest/download/{file}"), None),
-            Self::Proxy(prefix) => via(
-                &format!("{REPO}/releases/latest/download/{file}"),
-                Some(prefix),
-            ),
+            Self::Official => via(&format!("{OFFICIAL_FEEDS}/{file}")),
+            Self::GitHub => via(&format!("{REPO}/releases/latest/download/{file}")),
+            Self::Custom(address) => custom_manifest(address, &file, split),
         }
     }
 
@@ -412,21 +399,23 @@ impl ReleaseSource {
             original.as_str()
         };
         match self {
-            // Direct requests go to GitHub alone: another host a manifest
-            // names would learn this computer's address. A proxy's own host
-            // stays the one asked.
-            Self::GitHub => via(github_url, None)
+            // 直接请求只发往 GitHub：清单中提到的其他主机
+            // 会得知本机地址。
+            // 代理自身的主机则保持请求原样。
+            Self::GitHub => via(github_url)
                 .ok()
                 .filter(on_github)
                 .ok_or_else(|| tr!("updater.addressInvalid")),
-            Self::Proxy(prefix) => via(github_url, Some(prefix)),
-            Self::Official if github_url == upstream => via(&mirror, None),
+            // 自定义源直接使用清单给出的 https 安装包地址，下载后再校验签名。
+            Self::Custom(_) if original.scheme() == "https" => Ok(original.clone()),
+            Self::Custom(_) => Err(tr!("updater.addressInvalid")),
+            Self::Official if github_url == upstream => via(&mirror),
             Self::Official => Err(tr!("updater.notFound")),
         }
     }
 
-    /// Another file of release `version` (a language's notes), by its name:
-    /// on GitHub, through the proxy, or on the official mirror.
+    /// 按文件名获取 `version` 版本的另一个文件（某语言的更新内容）：
+    /// 从 GitHub、通过代理或从官方镜像获取。
     fn release_file(&self, version: &str, name: &str) -> Result<Url, String> {
         let plain = |text: &str| {
             !text.is_empty()
@@ -439,63 +428,96 @@ impl ReleaseSource {
         }
         let upstream = format!("{REPO}/releases/download/v{version}/{name}");
         match self {
-            Self::GitHub => via(&upstream, None),
-            Self::Proxy(prefix) => via(&upstream, Some(prefix)),
-            Self::Official => via(&format!("{OFFICIAL_DOWNLOADS}/v{version}/{name}"), None),
+            Self::GitHub => via(&upstream),
+            Self::Official => via(&format!("{OFFICIAL_DOWNLOADS}/v{version}/{name}")),
+            Self::Custom(address) => {
+                let base = custom_base(address)?;
+                via(&format!("{base}/v{version}/{name}"))
+            }
         }
     }
+}
+
+/// 自定义地址是完整清单 URL（以 `.json` 结尾）时直接使用，只在第一轮清单
+/// 询问中生效；否则视为基础地址，在其后拼接清单文件名。
+fn custom_manifest(address: &str, file: &str, split: bool) -> Result<Url, String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Err(tr!("updater.addressInvalid"));
+    }
+    let url = Url::parse(address).map_err(|_| tr!("updater.addressInvalid"))?;
+    if !custom_url_allowed(&url) {
+        return Err(tr!("updater.addressInvalid"));
+    }
+    if url.path().to_ascii_lowercase().ends_with(".json") {
+        return if split {
+            Ok(url)
+        } else {
+            Err(tr!("updater.notFound"))
+        };
+    }
+    via(&format!("{}/{file}", address.trim_end_matches('/')))
+}
+
+/// 自定义地址对应的发布目录：完整清单 URL 取其所在目录，否则就是基础地址。
+fn custom_base(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Err(tr!("updater.addressInvalid"));
+    }
+    let url = Url::parse(address).map_err(|_| tr!("updater.addressInvalid"))?;
+    if !custom_url_allowed(&url) {
+        return Err(tr!("updater.addressInvalid"));
+    }
+    let base = if url.path().to_ascii_lowercase().ends_with(".json") {
+        url.join("./").map_err(|_| tr!("updater.addressInvalid"))?
+    } else {
+        url
+    };
+    Ok(base.as_str().trim_end_matches('/').to_owned())
 }
 
 fn on_github(url: &Url) -> bool {
     Url::parse(REPO).is_ok_and(|repo| repo.origin() == url.origin())
 }
 
-fn sources(route: UpdateRoute, proxy: &str) -> Vec<ReleaseSource> {
-    match route {
-        UpdateRoute::Direct => vec![ReleaseSource::GitHub],
-        UpdateRoute::Proxy => vec![ReleaseSource::Proxy(proxy.into())],
-        UpdateRoute::Auto => {
-            let mut all = vec![
-                ReleaseSource::GitHub,
-                ReleaseSource::Official,
-                ReleaseSource::Proxy(proxy.into()),
-            ];
-            all.extend(
-                PROXY_PRESETS
-                    .into_iter()
-                    .filter(|preset| *preset != proxy)
-                    .map(|preset| ReleaseSource::Proxy(preset.into())),
-            );
-            all
-        }
+/// 按更新源排列本次检查依次尝试的来源；自定义源使用用户填写的地址。
+fn sources(source: UpdateSource, url: &str) -> Vec<ReleaseSource> {
+    match source {
+        UpdateSource::Auto => vec![ReleaseSource::GitHub, ReleaseSource::Official],
+        UpdateSource::GitHub => vec![ReleaseSource::GitHub],
+        UpdateSource::Mirror => vec![ReleaseSource::Official],
+        UpdateSource::Custom => vec![ReleaseSource::Custom(url.trim().to_owned())],
     }
 }
 
-/// `url`, through the proxy prefix `source` if there is one. A prefix that
-/// makes no address was written into the settings by hand: Argus saves only
-/// those `normalize_proxy` accepts.
-fn via(url: &str, source: Option<&str>) -> Result<Url, String> {
-    Url::parse(&format!("{}{url}", source.unwrap_or_default())).map_err(|_| match source {
-        Some(_) => tr!("updater.proxyInvalid"),
-        None => tr!("updater.addressInvalid"),
-    })
+/// 规范化用户填写的自定义更新地址：留空表示清除；非空必须是 https 地址，
+/// 不能带查询串或片段。以 `.json` 结尾时视为完整清单地址，否则视为基础地址。
+pub fn normalize_update_url(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Ok(String::new());
+    }
+    let url = Url::parse(address).map_err(|_| tr!("updater.addressInvalid"))?;
+    if !custom_url_allowed(&url) {
+        return Err(tr!("updater.addressInvalid"));
+    }
+    Ok(address.trim_end_matches('/').to_owned())
 }
 
-/// Checks that a proxy prefix is an https URL the GitHub URL can follow.
-pub fn normalize_proxy(proxy: &str) -> Result<String, String> {
-    let proxy = proxy.trim();
-    let url = Url::parse(proxy).map_err(|_| tr!("updater.proxyInvalid"))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(tr!("updater.proxyNotHttps"));
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(tr!("updater.proxyQuery"));
-    }
-    Ok(if proxy.ends_with('/') {
-        proxy.to_string()
-    } else {
-        format!("{proxy}/")
-    })
+/// 自定义更新地址只允许 https，且不能包含凭据、查询串或片段。
+fn custom_url_allowed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+/// 把字符串解析为地址；失败时用界面语言提示。
+fn via(url: &str) -> Result<Url, String> {
+    Url::parse(url).map_err(|_| tr!("updater.addressInvalid"))
 }
 
 fn describe(e: &Error) -> String {
@@ -508,19 +530,19 @@ fn describe(e: &Error) -> String {
     }
 }
 
-/// What kept a request to a release source from its answer, as far as
-/// reqwest tells it: said in the interface's words, never in reqwest's.
+/// 按 reqwest 提供的信息，请求发布源却没有得到响应的原因：
+/// 用界面语言描述，从不使用 reqwest 的英文原文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestFailure {
     Timeout,
-    /// The server's name did not resolve.
+    /// 服务器名称无法解析。
     Dns,
-    /// No connection, a failed TLS handshake included: reqwest tells the
-    /// two apart only through the TLS crate's own error type.
+    /// 无法连接，包括 TLS 握手失败：reqwest 只能通过 TLS crate 自身的
+    /// 错误类型区分二者。
     Connect,
-    /// The server answered with an error status.
+    /// 服务器返回了错误状态码。
     Status(u16),
-    /// The answer broke off or could not be read.
+    /// 响应中断或无法读取。
     Interrupted,
     Redirects,
     Other,
@@ -558,9 +580,9 @@ impl RequestFailure {
     }
 }
 
-/// What the log records about an updater error: fixed English words, never
-/// the interface text from `describe` (in Chinese it classifies as nothing
-/// but "operation failed").
+/// 日志中记录的更新器错误信息：固定的英文词语，
+/// 从不使用 `describe` 返回的界面文本
+/// （中文界面文本只会被归类为"操作失败"）。
 fn cause(e: &Error) -> Cow<'static, str> {
     match e {
         _ if signature_error(e) => SIGNATURE.into(),
@@ -579,7 +601,7 @@ fn cause(e: &Error) -> Cow<'static, str> {
     }
 }
 
-/// A source that failed: what the dialog says and what the log records.
+/// 失败的更新源：对话框显示的内容和日志记录的内容。
 struct Failed {
     shown: String,
     logged: Cow<'static, str>,
@@ -593,8 +615,8 @@ impl Failed {
         }
     }
 
-    /// A source address that does not parse (a proxy written into the settings
-    /// by hand), or a download address the source does not fetch.
+    /// 无法解析的源地址（手动写进设置的代理），或该源不获取的
+    /// 下载地址。
     fn address(shown: String) -> Self {
         Self {
             shown,
@@ -603,7 +625,7 @@ impl Failed {
     }
 }
 
-/// The failures of several sources as one message.
+/// 将多个更新源的失败合并为一条消息。
 fn join(failures: &[String]) -> String {
     failures
         .iter()
@@ -616,21 +638,21 @@ fn signature_error(e: &Error) -> bool {
     matches!(e, Error::Minisign | Error::MissingSignedVersion)
 }
 
-/// The signed release notes a manifest carries, if any. A post-quantum
-/// signature that is not text counts as none, as an installer's does
-/// (`PlatformEntry::read`): the keys decide whether the notes may show
-/// without one.
+/// 清单携带的带签名更新内容（如有）。非文本的后量子签名视为没有，
+/// 与安装包的处理相同（`PlatformEntry::read`）：
+/// 更新内容能否在没有后量子签名时显示，
+/// 由公钥决定。
 pub(crate) fn signed_notes(raw: &serde_json::Value) -> Option<SignedNotes> {
     signed_notes_in(raw.get("argus")?.clone())
 }
 
-/// Signed notes as a manifest's `argus` or a language's file holds them.
+/// 清单的 `argus` 或语言文件中保存的带签名更新内容。
 pub(crate) fn signed_notes_in(mut notes: serde_json::Value) -> Option<SignedNotes> {
     if let Some(fields) = notes.as_object_mut()
         && let Some(kind) = fields.get("pqSignature").and_then(not_text)
     {
         fields.remove("pqSignature");
-        // Each check of the same manifest finds it again.
+        // 每次检查同一清单都会再次发现它。
         argus_core::diagnostics::warn(
             "update release notes",
             format_args!("pqSignature is {kind}; taken as none"),
@@ -639,8 +661,8 @@ pub(crate) fn signed_notes_in(mut notes: serde_json::Value) -> Option<SignedNote
     serde_json::from_value(notes).ok()
 }
 
-/// What a JSON value that should be text is instead, for the log; `None`
-/// for text and null.
+/// 本应为文本的 JSON 值实际是什么，用于日志；
+/// 文本和 null 返回 `None`。
 fn not_text(value: &serde_json::Value) -> Option<&'static str> {
     use serde_json::Value;
     match value {
@@ -652,9 +674,9 @@ fn not_text(value: &serde_json::Value) -> Option<&'static str> {
     }
 }
 
-/// The changelog entries in signed notes, once they pass the signatures. A
-/// language's file must hold that `locale`: the notes a manifest carries hold
-/// none, so they cannot stand in for one. The error is for the log only.
+/// 带签名更新内容中的更新日志条目（通过签名校验后）。语言文件必须
+/// 包含该 `locale`：清单携带的更新内容没有语言，不能替代语言文件。
+/// 错误信息仅用于日志。
 pub(crate) fn open_notes(
     notes: &SignedNotes,
     keys: &TrustedKeys,
@@ -688,8 +710,8 @@ pub(crate) fn open_notes(
     Ok(releases)
 }
 
-/// What the dialog may show about `version`: the signed entries, once they
-/// pass the signature.
+/// 对话框可以显示关于 `version` 的内容：
+/// 通过签名校验后的带签名条目。
 fn notes_for(
     signed: Option<&SignedNotes>,
     keys: &TrustedKeys,
@@ -705,15 +727,15 @@ fn notes_for(
     }
 }
 
-/// The language whose notes to download, of those a manifest lists
-/// (`notes`): the interface's, or the one the dialog falls back to
-/// (`notes_in` in frontend/welcome.rs).
+/// 要下载哪种语言的更新内容（清单 `notes` 列出的语言中）：
+/// 界面语言，或对话框回退到的语言（frontend/welcome.rs 中的
+/// `notes_in`）。
 #[cfg(test)]
 fn notes_locale(raw: &serde_json::Value, interface: &str) -> Option<String> {
     pick_locale(&listed_locales(raw)?, interface)
 }
 
-/// The languages a manifest lists notes files for (`notes`).
+/// 清单列出的提供更新内容文件的语言（`notes`）。
 fn listed_locales(raw: &serde_json::Value) -> Option<Vec<String>> {
     Some(
         raw.get("notes")?
@@ -726,7 +748,7 @@ fn listed_locales(raw: &serde_json::Value) -> Option<Vec<String>> {
     )
 }
 
-/// Of the languages `listed`, the one to show in the `interface` language.
+/// 在 `listed` 语言中，以 `interface` 语言显示时选择的那一种。
 fn pick_locale(listed: &[String], interface: &str) -> Option<String> {
     let fallback = if interface.starts_with("zh-") {
         ["zh-CN", "en-US"]
@@ -740,19 +762,19 @@ fn pick_locale(listed: &[String], interface: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The language a language's file says it is in.
+/// 语言文件声明的语言。
 fn notes_language(signed: &SignedNotes) -> Option<String> {
     serde_json::from_str::<NotesPayload>(&signed.release_notes)
         .ok()?
         .locale
 }
 
-/// The notes of release `version` in this interface's language, when its
-/// manifest lists them by language (`raw["notes"]`), from the file of that
-/// language, asked of `sources` in turn. Notes found for the same version
-/// and language before are taken again without a download. A file that
-/// fails its signatures fails from every source; the update goes on
-/// without notes either way.
+/// 当 `version` 版本的清单按语言列出更新内容
+/// （`raw["notes"]`）时，从该语言的文件获取此界面语言的更新内容，
+/// 依次向 `sources` 询问。
+/// 之前为同一版本和语言找到过的更新内容直接复用，不再次下载。
+/// 签名校验失败的文件在任何源都会失败；
+/// 无论哪种情况，更新都会在没有更新内容的情况下继续。
 async fn split_notes(
     raw: &serde_json::Value,
     version: &str,
@@ -762,7 +784,7 @@ async fn split_notes(
     Some((signed, releases))
 }
 
-/// `split_notes` for the languages `listed`; also says which one it took.
+/// 针对 `listed` 语言的 `split_notes`；同时返回它采用的语言。
 async fn split_notes_in(
     listed: Vec<String>,
     version: &str,
@@ -819,9 +841,9 @@ async fn split_notes_in(
     None
 }
 
-/// The release whose notes to download again after the interface language
-/// changed: the offered release's notes came from a language's file, and
-/// another of its files is now the one to show.
+/// 界面语言变化后需要重新下载更新内容的版本：
+/// 所提供版本的更新内容来自语言文件，
+/// 现在应显示它的另一个语言文件。
 fn notes_to_relocalize(
     kept: Option<&SplitNotes>,
     offered: Option<&str>,
@@ -832,9 +854,9 @@ fn notes_to_relocalize(
     (wanted != kept.locale).then(|| (kept.version.clone(), kept.listed.clone()))
 }
 
-/// Downloads the offered release's notes again in the new interface language
-/// (`crate::catalog::set_locale`). The dialog keeps the notes it has until
-/// those pass, and keeps them when they do not.
+/// 用新的界面语言重新下载所提供版本的更新内容
+/// （`crate::catalog::set_locale`）。新内容通过校验前，对话框保留已有
+/// 内容；新内容校验失败时也保留已有内容。
 pub fn language_changed(app: &Host) {
     let offered = status(app).version;
     let interface = argus_core::i18n::locale().tag();
@@ -852,12 +874,12 @@ pub fn language_changed(app: &Host) {
 
 async fn relocalize(app: &Host, version: String, listed: Vec<String>) {
     let settings = app.settings().get();
-    let order = sources(settings.update_route, &settings.update_proxy);
+    let order = sources(settings.update_source, &settings.update_url);
     let Some((signed, releases, locale)) = split_notes_in(listed.clone(), &version, &order).await
     else {
         return;
     };
-    // Switched again meanwhile: that switch asks for its own language.
+    // 期间再次切换语言：那次切换会请求自己的语言。
     if pick_locale(&listed, argus_core::i18n::locale().tag()).as_deref() != Some(&locale) {
         return;
     }
@@ -874,8 +896,8 @@ async fn relocalize(app: &Host, version: String, listed: Vec<String>) {
     }
 }
 
-/// Puts `signed` in place of the notes kept with the downloaded installer of
-/// `version`, so that the next start shows them too.
+/// 用 `signed` 替换与 `version` 已下载安装包一起保存的更新内容，
+/// 以便下次启动也显示它们。
 fn renote(app: &Host, version: &str, signed: SignedNotes) {
     let Some(dir) = updates_dir(app) else { return };
     let record = dir.join(PENDING);
@@ -892,12 +914,12 @@ fn renote(app: &Host, version: &str, signed: SignedNotes) {
     }
 }
 
-/// The release `source` offers in `channel`: from the manifest that lists
-/// the notes by language, or, where the source has none (a release before
-/// 0.9.0, a mirror not yet updated), from the one that carries them. A
-/// prerelease the stable channel's manifest names fails the source
-/// (`Error::Prerelease`): the next one is asked, and an installer kept
-/// meanwhile stays.
+/// `source` 在 `channel` 中提供的版本：
+/// 来自按语言列出更新内容的清单，
+/// 如果该源没有这样的清单（0.9.0 之前的版本、尚未更新的镜像），
+/// 则来自直接携带更新内容的清单。
+/// 稳定频道的清单列出预发布版本时，该源视为失败（`Error::Prerelease`）：
+/// 会询问下一个源，期间保留的安装包保持不变。
 async fn find(channel: UpdateChannel, source: &ReleaseSource) -> Result<Option<Update>, Failed> {
     let keys = TrustedKeys::embedded();
     let ask = |split: bool| -> Result<_, Failed> {
@@ -915,30 +937,30 @@ async fn find(channel: UpdateChannel, source: &ReleaseSource) -> Result<Option<U
     .map_err(|e| Failed::of(&e))
 }
 
-/// Whether `channel` offers `version`: the stable channel releases alone,
-/// the beta channel prereleases as well.
+/// `channel` 是否提供 `version`：稳定频道仅提供正式版本，
+/// beta 频道也提供预发布版本。
 fn offers(channel: UpdateChannel, version: &str) -> bool {
     channel == UpdateChannel::Beta
         || semver::Version::parse(version).is_ok_and(|version| version.pre.is_empty())
 }
 
-/// Checks the chosen channel and downloads a newer release. Does nothing while
-/// another check, download or install is under way. With an update already
-/// downloaded the check runs quietly: that update stays offered unless a
-/// newer one replaces it. What it finds after a reset (another channel) is
-/// dropped; it looks again only if a check was asked for since
-/// (`Inner::begin_check`). Nothing it finds changes a starting install.
+/// 检查所选频道并下载较新的版本。
+/// 另一个检查、下载或安装正在进行时不做任何事。
+/// 已有下载好的更新时，检查会静默运行：该更新保持提供，
+/// 除非被更新的版本取代。重置（切换频道）后找到的结果会被丢弃；
+/// 只有在之后请求过检查时才会重新查找（`Inner::begin_check`）。
+/// 它找到的任何内容都不会改变正在启动的安装。
 pub async fn check(app: &Host) {
     restored(app.updates()).await;
-    // A quiet check leaves the state as it is, so the state alone cannot keep
-    // two checks from running at once. Release builds abort on a panic, so
-    // `checking` needs no guard against unwinding.
+    // 静默检查不改变状态，因此仅靠状态无法阻止两个检查同时运行。
+    // 发布构建在 panic 时直接中止，
+    // 所以 `checking` 无需防止栈展开的守卫。
     let (begun, queued) = {
         let mut inner = app.updates().0.lock().unwrap();
         let before = inner.status.state;
         let begun = inner.begin_check();
-        // Behind a check of the channel before, which looks again once it
-        // ends: the state says checking.
+        // 排在之前频道的检查之后，该检查结束后会重新查找：
+        // 此时状态显示为检查中。
         let queued = (inner.status.state != before).then(|| inner.told());
         (begun, queued)
     };
@@ -950,8 +972,8 @@ pub async fn check(app: &Host) {
     };
     loop {
         check_once(app, generation).await;
-        // Told even when nothing else changed: a check asked for knows by
-        // the count that it has ended (`UpdateStatus::checks_ended`).
+        // 即使其他什么都没变也要通知：请求的检查通过计数得知已结束
+        // （`UpdateStatus::checks_ended`）。
         let mut again = None;
         update_status(app, |inner| again = inner.end_check(generation));
         match again {
@@ -961,13 +983,13 @@ pub async fn check(app: &Host) {
     }
 }
 
-/// Waits until the installer kept from the last run has been read back
-/// (`start`). What a check finds decides about that installer: a check
-/// before it would not see it, so could not withdraw it, and `restore`,
-/// finding that check under way, would leave it on disk to be offered at
-/// the next start.
+/// 等待上次运行保留的安装包被读回（`start`）。
+/// 检查发现的结果决定该安装包的去留：
+/// 在此之前检查看不到它，因此无法撤回它，
+/// 而 `restore` 若发现检查正在进行，会把它留在磁盘上，
+/// 在下次启动时继续提供。
 async fn restored(updates: &Updates) {
-    // The sender lives as long as `updates`.
+    // 发送端与 `updates` 同生命周期。
     let _ = updates.1.subscribe().wait_for(|done| *done).await;
 }
 
@@ -975,10 +997,10 @@ async fn check_once(app: &Host, generation: u64) {
     let mut busy = false;
     let mut quiet = false;
     update_status(app, |inner| {
-        // `checking` (asked for during the last pass) and `downloading` are
-        // this check's own: `begin_check` lets only one run. After a reset
-        // since this pass began (another channel) there is nothing to look
-        // for, nor may the state say checking: nothing would end that.
+        // `checking`（上一轮期间请求的）和 `downloading` 属于本次检查：
+        // `begin_check` 只允许一个检查运行。
+        // 本轮开始后发生重置（切换频道）时无需再查找，
+        // 状态也不能显示为检查中：没有东西会结束它。
         busy = inner.status.state == UpdatePhase::Disabled || !inner.current(generation);
         quiet = inner.ready.is_some();
         if !busy && !quiet {
@@ -995,8 +1017,8 @@ async fn check_once(app: &Host, generation: u64) {
     }
 
     let settings = app.settings().get();
-    let sources = sources(settings.update_route, &settings.update_proxy);
-    // What each source said: for the dialog, and (`causes`) for the log.
+    let sources = sources(settings.update_source, &settings.update_url);
+    // 各源返回的内容：用于对话框，`causes` 用于日志。
     let mut failures = Vec::new();
     let mut causes = Vec::new();
     let mut found = None;
@@ -1022,7 +1044,7 @@ async fn check_once(app: &Host, generation: u64) {
         log::warn!("update check failed: {}", causes.join("; "));
         update_found(app, generation, |inner| {
             inner.next_check = now + RETRY_AFTER_MS;
-            // A downloaded update can still be installed.
+            // 已下载的更新仍可安装。
             if inner.ready.is_none() {
                 inner.status.state = UpdatePhase::Error;
                 inner.status.error = Some(join(&failures));
@@ -1033,8 +1055,8 @@ async fn check_once(app: &Host, generation: u64) {
     };
     let source = sources[index].label();
     let Some(update) = update else {
-        // Nothing newer than this version: a kept installer is no longer
-        // offered (a withdrawn release).
+        // 没有比此版本更新的版本：
+        // 保留的安装包不再提供（该版本已被撤回）。
         let mut had = false;
         update_found(app, generation, |inner| {
             had = inner.ready.take().is_some();
@@ -1054,7 +1076,7 @@ async fn check_once(app: &Host, generation: u64) {
     };
 
     log::info!("update available");
-    // Start with the source that answered, then try the others.
+    // 先使用给出结果的源，再尝试其他源。
     let mut order: Vec<_> = sources[index..]
         .iter()
         .chain(&sources[..index])
@@ -1093,7 +1115,7 @@ async fn check_once(app: &Host, generation: u64) {
     else {
         return;
     };
-    // Gone before the download, so that a restart cannot offer it again.
+    // 在下载前删除，以免重启后再次提供它。
     if withdrawn {
         discard(app);
     }
@@ -1145,7 +1167,7 @@ async fn check_once(app: &Host, generation: u64) {
                     date,
                     signed_notes: signed.clone().filter(|_| releases.is_some()),
                     source: Some(host.clone()),
-                    // Notes from a language's file: the manifest carries none.
+                    // 来自语言文件的更新内容：清单本身不携带。
                     notes_locales: listed_locales(&update.raw_json)
                         .filter(|_| releases.is_some() && update.raw_json.get("argus").is_none()),
                 };
@@ -1161,16 +1183,16 @@ async fn check_once(app: &Host, generation: u64) {
                         if kept {
                             log::info!("update downloaded");
                         } else if app.updates().0.lock().unwrap().generation != generation {
-                            // Of the channel before a reset, which removed
-                            // the folder already; only this check wrote it
-                            // since, and a pass for the new channel, if
-                            // any, starts only after this one (`check`).
+                            // 属于重置前频道的检查，重置已删除该文件夹；
+                            // 此后只有本次检查写入过它，
+                            // 而新频道的检查（如有）只会在本次检查结束后
+                            // 才开始（`check`）。
                             discard(app);
                         }
                         return;
                     }
                     Err(e) => {
-                        // An io error keeps its code in any language.
+                        // io 错误在任何语言下都保留错误码。
                         causes.push(
                             format!("not kept: {}", argus_core::diagnostics::failure(&e)).into(),
                         );
@@ -1187,7 +1209,7 @@ async fn check_once(app: &Host, generation: u64) {
                     error = failed.shown
                 ));
                 causes.push(failed.logged);
-                // A bad artifact is bad from every source.
+                // 有问题的产物在任何源都一样有问题。
                 if signature_error(&e) {
                     break;
                 }
@@ -1202,21 +1224,21 @@ async fn check_once(app: &Host, generation: u64) {
     });
 }
 
-/// What offering a release a check found leaves to do.
+/// 提供检查发现的版本后还需要做什么。
 struct TakenUp {
-    /// Download its installer: not the one kept already, and this is an
-    /// installation.
+    /// 下载其安装包：不是已保留的那个，
+    /// 且这是已安装的程序。
     download: bool,
-    /// The offer a failed download falls back to: the installer kept for an
-    /// older release.
+    /// 下载失败时回退到的提供项：
+    /// 为旧版本保留的安装包。
     previous: Option<UpdateStatus>,
-    /// The installer kept was of a newer release, withdrawn since: it is no
-    /// longer offered, and its files go.
+    /// 保留的安装包属于一个较新但已被撤回的版本：不再提供它，
+    /// 并删除其文件。
     withdrawn: bool,
 }
 
-/// Offers the release a check found: `found` has its version, notes and
-/// source, `signature` is its installer's.
+/// 提供检查发现的版本：`found` 包含其版本、更新内容和源，
+/// `signature` 是其安装包的签名。
 fn take_up(inner: &mut Inner, found: UpdateStatus, signature: &str) -> TakenUp {
     let withdrawn = inner.ready.as_ref().is_some_and(|r| {
         found
@@ -1254,8 +1276,8 @@ fn take_up(inner: &mut Inner, found: UpdateStatus, signature: &str) -> TakenUp {
     }
 }
 
-/// The found release's installer did not download: the installer kept for an
-/// older release stays offered, or the check failed with `error`.
+/// 发现版本的安装包下载失败：为旧版本保留的安装包继续提供，
+/// 或者检查以 `error` 失败。
 fn download_failed(inner: &mut Inner, previous: Option<UpdateStatus>, error: String) {
     match previous.filter(|_| inner.ready.is_some()) {
         Some(offer) => inner.status = offer,
@@ -1273,7 +1295,7 @@ fn updates_dir(app: &Host) -> Option<PathBuf> {
         .map(|dir| dir.join(UPDATES_DIR))
 }
 
-/// A version is only ever part of a file name; anything else stays out.
+/// 版本号只会作为文件名的一部分；其他内容一律不纳入。
 fn file_name(version: &str) -> Option<String> {
     file_name_for(version, crate::platform::INSTALLER_ARCH)
 }
@@ -1286,8 +1308,8 @@ fn file_name_for(version: &str, arch: &str) -> Option<String> {
     .then(|| format!("Argus_{version}_{arch}-setup.exe"))
 }
 
-/// Saves a verified installer for later. An older one stays until the new one
-/// and its record are written, so a failure leaves the older offer intact.
+/// 保存已校验的安装包供以后使用。在新安装包及其记录写入之前旧安装包保持不变，
+/// 因此失败不会破坏旧的提供项。
 fn keep(app: &Host, mut pending: Pending, bytes: &[u8]) -> Result<Ready, String> {
     let dir = updates_dir(app).ok_or_else(|| tr!("updater.noDataFolder"))?;
     let name = file_name(&pending.version).ok_or_else(|| tr!("updater.invalidVersion"))?;
@@ -1317,7 +1339,7 @@ fn keep(app: &Host, mut pending: Pending, bytes: &[u8]) -> Result<Ready, String>
     })
 }
 
-/// Writes through a temporary name, so a crash leaves no half file behind.
+/// 先写入临时文件名，这样崩溃不会留下半个文件。
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let partial = path.with_extension("partial");
     let mut stage = "update cache write temporary file";
@@ -1341,8 +1363,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
-/// Removes the kept installer. Right after an update the old installer may
-/// still be running for a moment; the next start tries again.
+/// 删除保留的安装包。更新刚结束时旧安装包可能仍在运行片刻；
+/// 下次启动会再次尝试。
 fn discard(app: &Host) {
     if let Some(dir) = updates_dir(app)
         && let Err(error) = fs::remove_dir_all(&dir)
@@ -1362,9 +1384,9 @@ fn newer(version: &str, than: &str) -> bool {
     }
 }
 
-/// Whether release `version` ranks above `than` by SemVer precedence, which
-/// leaves build metadata out: of two builds of one release, neither was
-/// withdrawn for the other.
+/// 按 SemVer 优先级，版本 `version` 是否高于 `than`；
+/// 忽略构建元数据：同一版本的两个构建之间，
+/// 不会因为另一个而被视为撤回。
 fn ranks_above(version: &str, than: &str) -> bool {
     match (
         semver::Version::parse(version),
@@ -1375,8 +1397,8 @@ fn ranks_above(version: &str, than: &str) -> bool {
     }
 }
 
-/// Whether an installer kept from an earlier run may still be offered in
-/// `channel`, once it passes its signatures again.
+/// 之前运行保留的安装包在再次通过签名校验后，
+/// 是否仍可在 `channel` 中提供。
 fn restorable(pending: &Pending, channel: UpdateChannel) -> bool {
     pending.channel == channel
         && offers(channel, &pending.version)
@@ -1384,9 +1406,9 @@ fn restorable(pending: &Pending, channel: UpdateChannel) -> bool {
         && file_name(&pending.version).as_deref() == Some(pending.file.as_str())
 }
 
-/// Offers an installer kept from an earlier run after checking it again, or
-/// removes it once its version is installed or no longer belongs to the
-/// chosen channel.
+/// 再次检查之前运行保留的安装包后提供它，
+/// 或者当其版本已安装或不再属于所选频道时
+/// 将其删除。
 fn restore(app: &Host) {
     let Some(dir) = updates_dir(app) else { return };
     let generation = app.updates().0.lock().unwrap().generation;
@@ -1428,8 +1450,8 @@ fn restore(app: &Host) {
         }
     };
     let releases = notes_for(pending.signed_notes.as_ref(), &keys, &pending.version);
-    // Notes from a language's file: known, so that another language's file is
-    // downloaded once the interface language changes.
+    // 来自语言文件的更新内容：已知，以便界面语言变化后下载另一种
+    // 语言的文件。
     if let (Some(listed), Some(signed), Some(releases)) =
         (&pending.notes_locales, &pending.signed_notes, &releases)
         && let Some(locale) = notes_language(signed)
@@ -1446,8 +1468,8 @@ fn restore(app: &Host) {
             });
     }
     update_status(app, |inner| {
-        // No check runs before this (`restored`); a reset (another channel)
-        // meanwhile removed the installer.
+        // 在此之前不会运行检查（`restored`）；期间的重置（切换频道）
+        // 会删除安装包。
         if inner.status.state != UpdatePhase::Idle || inner.generation != generation {
             return;
         }
@@ -1471,8 +1493,8 @@ fn restore(app: &Host) {
     });
 }
 
-/// Starts the downloaded installer, which exits Argus and relaunches it.
-/// Returns only when it did not start. Must not run on the main thread.
+/// 启动已下载的安装包，它会退出 Argus 并重新启动它。
+/// 仅在未启动时返回。不得在主线程上运行。
 pub fn install(app: &Host) -> Result<(), InstallError> {
     let updates = app.updates();
     let ready = {
@@ -1534,13 +1556,13 @@ pub fn install(app: &Host) -> Result<(), InstallError> {
     Err(error)
 }
 
-/// Why the installer did not start.
+/// 安装包未能启动的原因。
 enum Failure {
-    /// The administrator prompt was declined.
+    /// 用户拒绝了管理员提示。
     Cancelled,
-    /// The kept installer no longer passes the signature.
+    /// 保留的安装包不再通过签名校验。
     Changed,
-    /// What the dialog says, and what the log records.
+    /// 对话框显示的内容和日志记录的内容。
     Other {
         shown: String,
         logged: Cow<'static, str>,
@@ -1548,9 +1570,9 @@ enum Failure {
 }
 
 impl Failure {
-    /// Rust's text for an io error carries its code ("(os error 5)") in any
-    /// language. What it shows is looked up in the interface language where Windows has
-    /// it; what it logs keeps only the code.
+    /// Rust 对 io 错误的文本在任何语言下都带有错误码（"(os error 5)"）。
+    /// 显示内容使用界面语言（如果 Windows 有对应文本）；
+    /// 日志只保留错误码。
     fn io(e: &std::io::Error) -> Self {
         Self::Other {
             logged: argus_core::diagnostics::failure(&e.to_string()),
@@ -1558,7 +1580,7 @@ impl Failure {
         }
     }
 
-    /// A Windows error's message is in the system's language; its code is not.
+    /// Windows 错误消息使用系统语言；错误码则不是。
     fn system(e: &windows::core::Error) -> Self {
         let code = e.code().0 as u32;
         Self::Other {
@@ -1568,10 +1590,10 @@ impl Failure {
     }
 }
 
-/// Checks the kept installer once more and runs it as earlier releases did:
-/// passive, in update mode, relaunching Argus as the user with our own
-/// arguments (the current ones may carry a one-time task manager handshake).
-/// Exits the process when the installer started.
+/// 再次检查保留的安装包，并按之前版本的方式运行它：
+/// 静默模式、更新模式，以用户身份用我们自己的参数重新启动 Argus
+/// （当前参数可能带有一次性的任务管理器握手）。
+/// 安装包启动后退出进程。
 fn launch(app: &Host, ready: &Ready) -> Failure {
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
@@ -1583,8 +1605,8 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
 
-    // The folder belongs to the user: hold the file against changes from the
-    // check until the installer has started.
+    // 该文件夹属于用户：从检查开始到安装包启动前，
+    // 保持文件不被更改。
     let mut file = match fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
@@ -1639,8 +1661,8 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
                 format!(
                     "{}; path={}",
                     argus_core::diagnostics::code(e.code().0 as u32),
-                    // The cache path, which the filter redacts; the real
-                    // one may hold an account name it does not know.
+                    // 缓存路径，过滤器会脱敏；
+                    // 真实路径可能包含它不认识的账户名。
                     argus_core::diagnostics::path(&ready.path)
                 ),
             );
@@ -1651,32 +1673,32 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
     crate::exit_now(app)
 }
 
-/// The kept installer, from its signature check until it has started. The
-/// file stays open without write or delete sharing: it cannot be written,
-/// renamed or replaced meanwhile, and no folder above it can be renamed
-/// while it is open; a folder with something in it cannot become a
-/// junction either. The installer starts from that real path rather than
-/// the one it was opened by, where a link (the junction that moving AppData
-/// to another drive leaves, say) can be pointed elsewhere at any time.
+/// 保留的安装包，从签名检查开始直到它已启动。文件保持打开且不共享
+/// 写入或删除：期间无法写入、重命名或替换它，
+/// 打开时其上方的任何文件夹也无法重命名；
+/// 包含内容的文件夹也无法变成 junction。
+/// 安装包从该真实路径启动，而不是打开它时使用的路径，因为链接
+/// （例如把 AppData 移到另一个盘后留下的 junction）
+/// 随时可能被指向别处。
 ///
-/// Not covered: after the last look (`Held::new`) and before the shell opens
-/// the path, the file itself can still be made a reparse point, through a
-/// handle that only writes attributes (share modes do not keep that out).
-/// One that sends the open elsewhere, a symbolic link, takes the privilege
-/// to create symbolic links or developer mode. Closing that gap would mean
-/// starting the installer from a place the user cannot write, which only a
-/// privileged helper could provide.
+/// 未覆盖的情况：在最后一次检查（`Held::new`）之后、shell 打开路径之前，
+/// 文件本身仍可能被改成重解析点，
+/// 通过只写属性的句柄即可做到（共享模式无法阻止）。
+/// 将打开引向别处的重解析点（符号链接）需要创建符号链接的权限
+/// 或开发者模式。要堵住这个缺口，
+/// 就需要从用户无法写入的位置启动安装包，
+/// 而这只有特权辅助程序才能提供。
 struct Held {
     _file: fs::File,
-    /// The real path, in the form the shell is given.
+    /// 真实路径，采用交给 shell 的形式。
     path: PathBuf,
 }
 
 impl Held {
-    /// Holds `file`, opened by the path `opened`. Fails with
-    /// ERROR_STOPPED_ON_SYMLINK where the real path passes a reparse point
-    /// (a link's target can change while the file is open), or the file is
-    /// no longer what that path leads to.
+    /// 持有通过 `opened` 路径打开的 `file`。
+    /// 当真实路径经过重解析点时失败并返回 ERROR_STOPPED_ON_SYMLINK
+    /// （文件打开期间链接目标可能变化），
+    /// 或者文件已不再是该路径指向的内容时也会失败。
     fn new(file: fs::File, opened: &Path) -> std::io::Result<Self> {
         let real = final_path(&file)?;
         no_links_on(&real)?;
@@ -1684,7 +1706,7 @@ impl Held {
             .file_name()
             .and_then(|name| launch_path(&real, name))
             .ok_or_else(linked)?;
-        // Again, right before the installer starts.
+        // 在安装包启动前再次检查。
         if final_path(&file)? != real || reparse_point(&file)? {
             return Err(linked());
         }
@@ -1692,8 +1714,8 @@ impl Held {
     }
 }
 
-/// Where an open file is, every link on the way resolved: `\\?\C:\…`, or
-/// `\\?\UNC\…` on a network share.
+/// 打开文件所在的位置，路径上的所有链接都已解析：`\\?\C:\…`，
+/// 网络共享上为 `\\?\UNC\…`。
 fn final_path(file: &fs::File) -> std::io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
@@ -1714,7 +1736,7 @@ fn final_path(file: &fs::File) -> std::io::Result<PathBuf> {
         if length == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        // A buffer too small gets the length it needs, the null included.
+        // 缓冲区太小时会返回所需长度（包含结尾的 null）。
         if length < buffer.len() {
             buffer.truncate(length);
             return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
@@ -1723,11 +1745,11 @@ fn final_path(file: &fs::File) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Fails where a folder on the real path `real` is a reparse point, a link
-/// or a volume mounted on a folder say: the open file keeps the folders from
-/// being renamed, not a link's target from changing. Only attributes are
-/// read, which takes no access a folder could deny and no handle that could
-/// get in another program's way.
+/// 当真实路径 `real` 上的文件夹是重解析点（例如链接或挂载到文件夹的卷）
+/// 时失败：打开的文件只能阻止文件夹被重命名，无法阻止链接目标变化。
+/// 这里只读取属性，
+/// 不需要文件夹可能拒绝的访问权限，
+/// 也不会持有可能妨碍其他程序的句柄。
 fn no_links_on(real: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::MetadataExt;
     use windows::Win32::Storage::FileSystem::{
@@ -1744,19 +1766,19 @@ fn no_links_on(real: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether `file` is a reparse point. One set after the file was opened,
-/// through a handle that only writes attributes (share modes do not keep
-/// that out), can make its path lead elsewhere.
+/// `file` 是否为重解析点。
+/// 文件打开后通过只写属性的句柄设置的重解析点
+/// （共享模式无法阻止）可以使其路径指向别处。
 fn reparse_point(file: &fs::File) -> std::io::Result<bool> {
     use std::os::windows::fs::MetadataExt;
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     Ok(file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
 }
 
-/// The real path `real` (`\\?\…`) in the usual form the shell is given:
-/// only if that form leads to the same place (it drops the trailing dot of
-/// a folder's name, for one) and the file is still called `name`, whose
-/// type decides what the shell does with it.
+/// 将真实路径 `real`（`\\?\…`）转换为交给 shell 的常规形式：
+/// 仅当该形式指向同一位置（例如会去掉文件夹名末尾的点）
+/// 且文件仍名为 `name` 时返回，
+/// 文件类型决定 shell 如何处理它。
 fn launch_path(real: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
     let mut parts = real.components();
@@ -1782,13 +1804,13 @@ fn launch_path(real: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
     (same && named).then_some(path)
 }
 
-/// Why a checked installer is not started: the way to it passes a link.
+/// 已检查的安装包未启动的原因：通往它的路径经过链接。
 fn linked() -> std::io::Error {
     use windows::Win32::Foundation::ERROR_STOPPED_ON_SYMLINK;
     std::io::Error::from_raw_os_error(ERROR_STOPPED_ON_SYMLINK.0 as i32)
 }
 
-/// Whether the app was relaunched by an update started from the tray; clears the marker.
+/// 应用是否由托盘中启动的更新重新启动；同时清除标记。
 pub fn take_relaunch_hidden(app: &Host) -> bool {
     app.path()
         .app_local_data_dir()
@@ -1796,7 +1818,7 @@ pub fn take_relaunch_hidden(app: &Host) -> bool {
         .unwrap_or(false)
 }
 
-/// Opens the release page of `version` (the standalone exe updates by hand).
+/// 打开 `version` 的发布页面（独立 exe 手动更新）。
 pub fn open_release_page(version: &str) -> Result<(), String> {
     if !version
         .chars()
@@ -1811,9 +1833,9 @@ pub fn open_release_page(version: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The first automatic check waits until onboarding is finished, and a
-    /// user who turned checks off never gets one. A manual check does not
-    /// use this.
+    /// 首次自动检查会等待引导流程结束，
+    /// 关闭了检查的用户永远不会自动检查。
+    /// 手动检查不使用此逻辑。
     #[test]
     fn automatic_checks_wait_for_onboarding_and_the_users_answer() {
         assert!(!background_check_due(true, 0, 1_000, 0));
@@ -1822,17 +1844,17 @@ mod tests {
         assert!(!background_check_due(true, 1, 1_000, 2_000));
     }
 
-    /// A newer onboarding version does not hold back the checks of someone
-    /// who already went through an earlier one.
+    /// 较新的引导版本不会阻止
+    /// 已经完成过旧版引导流程的用户进行检查。
     #[test]
     fn an_earlier_onboarding_still_allows_automatic_checks() {
         assert!(background_check_due(true, 1, 1_000, 0));
         assert!(background_check_due(true, 3, 1_000, 0));
     }
 
-    /// Changing the channel looks now only where the daily check would run:
-    /// automatic checks on, and onboarding finished or skipped. Not while
-    /// onboarding first shows, though checks are on by default there.
+    /// 切换频道时只在每日检查会运行的情况下立即查找：
+    /// 自动检查开启且引导流程已完成或跳过。引导流程首次显示期间不查找，
+    /// 尽管那时检查默认开启。
     #[test]
     fn a_channel_change_looks_only_where_automatic_checks_may_run() {
         assert!(!unasked_checks_allowed(true, 0), "during first onboarding");
@@ -1872,17 +1894,17 @@ mod tests {
         assert!(installed_image(interface, Some(installed), None, true));
     }
 
-    /// A portable download sets the Task Manager replacement up as well. With
-    /// no installation, its copy is told to download the new version rather
-    /// than run an installer that would put another Argus in Program Files.
+    /// 便携版下载也会设置任务管理器替换。
+    /// 未安装时，其副本被告知下载新版本，
+    /// 而不是运行会在 Program Files 中再装一个 Argus 的安装包。
     #[test]
     fn the_task_manager_copy_of_a_portable_download_stays_portable() {
         let interface = Path::new(r"C:\Program Files\Argus Privileged\argus-taskmgr-ui.exe");
         assert!(!installed_image(interface, None, None, true));
     }
 
-    /// Settings that could not be read at start keep a release build from
-    /// looking for updates this run, and say so before any other reason.
+    /// 启动时无法读取设置会使发布构建在本次运行中不检查更新，
+    /// 并优先于其他原因提示。
     #[test]
     fn settings_unread_hold_back_the_update_checks() {
         assert!(disabled_reason(false, false, false).is_none());
@@ -1898,55 +1920,109 @@ mod tests {
     }
 
     #[test]
-    fn sources_follow_the_route() {
-        let proxy = "https://example.org/";
+    fn sources_follow_the_chosen_update_source() {
+        let url = "https://example.org/updates";
         assert_eq!(
-            sources(UpdateRoute::Direct, proxy),
+            sources(UpdateSource::GitHub, url),
             vec![ReleaseSource::GitHub]
         );
         assert_eq!(
-            sources(UpdateRoute::Proxy, proxy),
-            vec![ReleaseSource::Proxy(proxy.into())]
+            sources(UpdateSource::Mirror, url),
+            vec![ReleaseSource::Official]
         );
-        let auto = sources(UpdateRoute::Auto, PROXY_PRESETS[1]);
-        assert_eq!(auto[0], ReleaseSource::GitHub);
-        assert_eq!(auto[1], ReleaseSource::Official);
-        assert_eq!(auto[2], ReleaseSource::Proxy(PROXY_PRESETS[1].into()));
-        assert_eq!(auto.len(), 2 + PROXY_PRESETS.len());
+        assert_eq!(
+            sources(UpdateSource::Custom, url),
+            vec![ReleaseSource::Custom(url.into())]
+        );
+        assert_eq!(
+            sources(UpdateSource::Auto, url),
+            vec![ReleaseSource::GitHub, ReleaseSource::Official]
+        );
     }
 
     #[test]
-    fn proxies_prefix_the_github_url() {
-        let url = via(
-            "https://github.com/a/b/x.json",
-            Some("https://gh-proxy.com/"),
-        )
-        .unwrap();
+    fn custom_addresses_are_labelled_and_normalized() {
+        crate::catalog::register();
         assert_eq!(
-            url.as_str(),
-            "https://gh-proxy.com/https://github.com/a/b/x.json"
-        );
-        assert_eq!(
-            ReleaseSource::Proxy("https://gh-proxy.com/".into()).label(),
-            "gh-proxy.com"
+            ReleaseSource::Custom("https://example.org/updates".into()).label(),
+            "example.org"
         );
         assert_eq!(ReleaseSource::GitHub.label(), "GitHub");
+        assert_eq!(
+            normalize_update_url(" https://example.org/updates/ ").unwrap(),
+            "https://example.org/updates"
+        );
+        assert_eq!(normalize_update_url("  ").unwrap(), "");
+        assert!(normalize_update_url("http://example.org/").is_err());
+        assert!(normalize_update_url("https://example.org/?x=1").is_err());
+        assert!(normalize_update_url("https://user:pass@example.org/").is_err());
+        assert!(normalize_update_url("example.org").is_err());
     }
 
-    /// A proxy written into the settings by hand that makes no address is
-    /// told in the interface's words, not the URL parser's.
+    /// 自定义更新地址可以填写完整清单 URL，也可以填写基础地址；安装包使用
+    /// 清单给出的 https 地址，更新日志从同一发布目录读取。
     #[test]
-    fn a_proxy_that_makes_no_address_is_told_as_such() {
-        crate::catalog::register();
-        let source = ReleaseSource::Proxy("contoso proxy/".into());
-        let error = source.manifest(UpdateChannel::Stable, true).unwrap_err();
-        assert_eq!(error, tr!("updater.proxyInvalid"));
-        assert_ne!(error, "updater.proxyInvalid");
-        assert_eq!(source.label(), "proxy");
+    fn custom_source_builds_manifest_artifact_and_notes_addresses() {
+        let base = ReleaseSource::Custom("https://example.org/argus".into());
+        assert_eq!(
+            base.manifest(UpdateChannel::Stable, true).unwrap().as_str(),
+            "https://example.org/argus/latest-v2.json"
+        );
+        assert_eq!(
+            base.manifest(UpdateChannel::Stable, false)
+                .unwrap()
+                .as_str(),
+            "https://example.org/argus/latest.json"
+        );
+        let exact = ReleaseSource::Custom("https://example.org/feed/latest-v2.json".into());
+        assert_eq!(
+            exact
+                .manifest(UpdateChannel::Stable, true)
+                .unwrap()
+                .as_str(),
+            "https://example.org/feed/latest-v2.json"
+        );
+        assert!(exact.manifest(UpdateChannel::Stable, false).is_err());
+        let original = Url::parse("https://cdn.example.org/Argus-setup.exe").unwrap();
+        assert_eq!(
+            base.artifact_for(&original, "1.2.3", "x64").unwrap(),
+            original
+        );
+        assert_eq!(
+            base.release_file("1.2.3", "release-notes.zh-CN.json")
+                .unwrap()
+                .as_str(),
+            "https://example.org/argus/v1.2.3/release-notes.zh-CN.json"
+        );
+        assert_eq!(
+            exact
+                .release_file("1.2.3", "release-notes.zh-CN.json")
+                .unwrap()
+                .as_str(),
+            "https://example.org/feed/v1.2.3/release-notes.zh-CN.json"
+        );
+        assert_eq!(
+            ReleaseSource::Custom("".into())
+                .manifest(UpdateChannel::Stable, true)
+                .unwrap_err(),
+            tr!("updater.addressInvalid")
+        );
     }
 
-    /// Every kind of failed request has a text of its own in the interface's
-    /// words, an error status with its code, never reqwest's English.
+    /// 手写进设置的自定义地址无法构成地址时，用界面语言提示，而不是 URL
+    /// 解析器的英文原文。
+    #[test]
+    fn a_custom_address_that_makes_no_address_is_told_as_such() {
+        crate::catalog::register();
+        let source = ReleaseSource::Custom("contoso address/".into());
+        let error = source.manifest(UpdateChannel::Stable, true).unwrap_err();
+        assert_eq!(error, tr!("updater.addressInvalid"));
+        assert_ne!(error, "updater.addressInvalid");
+        assert_eq!(source.label(), tr!("settings.update.source.custom"));
+    }
+
+    /// 每种请求失败都有用界面语言表达的独立文本，错误状态带有状态码，
+    /// 从不使用 reqwest 的英文原文。
     #[test]
     fn a_failed_request_is_told_in_the_interfaces_words() {
         crate::catalog::register();
@@ -1965,7 +2041,7 @@ mod tests {
             assert!(!texts[..i].contains(text), "{kind:?} is told like another");
         }
         assert!(RequestFailure::Status(503).text().contains("503"));
-        // A request that cannot be built fails at once, offline.
+        // 无法构造的请求会立即失败，无需联网。
         let error = reqwest::Client::new()
             .get("not an address")
             .build()
@@ -1975,8 +2051,8 @@ mod tests {
         assert_ne!(describe(&error), error.to_string());
     }
 
-    /// An error status from the server, as a proxy that lacks a file
-    /// answers, is told by its code.
+    /// 服务器的错误状态（例如缺少文件的代理所返回的）
+    /// 会带上状态码提示。
     #[test]
     fn an_error_status_is_told_by_its_code() {
         use std::io::{Read, Write};
@@ -2031,11 +2107,10 @@ mod tests {
                 upstream
             );
             assert_eq!(
-                ReleaseSource::Proxy("https://example.org/".into())
+                ReleaseSource::Custom("https://example.org/".into())
                     .artifact_for(&mirror, version, arch)
-                    .unwrap()
-                    .as_str(),
-                format!("https://example.org/{upstream}")
+                    .unwrap(),
+                mirror
             );
             assert!(
                 ReleaseSource::Official
@@ -2066,9 +2141,9 @@ mod tests {
         }
     }
 
-    /// A language's notes come from the release of their version, wherever
-    /// its installer would; a name or version that is not plain makes no
-    /// address.
+    /// 某语言的更新内容从该版本的发布位置获取，
+    /// 与安装包的位置相同；
+    /// 不朴素的名称或版本号不会生成地址。
     #[test]
     fn notes_files_are_asked_where_the_release_is() {
         let (version, name) = ("1.2.3-beta.1", "release-notes.de-DE.json");
@@ -2088,11 +2163,11 @@ mod tests {
             format!("{OFFICIAL_DOWNLOADS}/v{version}/{name}")
         );
         assert_eq!(
-            ReleaseSource::Proxy("https://example.org/".into())
+            ReleaseSource::Custom("https://example.org/".into())
                 .release_file(version, name)
                 .unwrap()
                 .as_str(),
-            format!("https://example.org/{upstream}")
+            format!("https://example.org/v{version}/{name}")
         );
         crate::catalog::register();
         for (version, name) in [("1.2.3/../x", name), (version, "a/b.json"), ("", name)] {
@@ -2103,9 +2178,9 @@ mod tests {
         }
     }
 
-    /// After a language switch, the offered release's notes are downloaded
-    /// again only when they came from a language's file and another of its
-    /// files is now the one to show.
+    /// 切换语言后，仅当所提供版本的更新内容来自语言文件
+    /// 且现在应显示它的另一个语言文件时，
+    /// 才会重新下载更新内容。
     #[test]
     fn a_language_switch_downloads_the_notes_of_the_new_language() {
         let kept = SplitNotes {
@@ -2121,17 +2196,17 @@ mod tests {
             Some(("1.2.3".to_owned(), kept.listed.clone()))
         );
         assert!(ask(Some("1.2.3"), "zh-TW").is_some());
-        // Already in that language, or in the one it falls back to.
+        // 已经是该语言，或是它回退到的语言。
         assert_eq!(ask(Some("1.2.3"), "en-US"), None);
         assert_eq!(ask(Some("1.2.3"), "fr-FR"), None);
-        // Another release offered now, none, or notes not from a file.
+        // 现在提供的是另一个版本、没有提供版本，或更新内容不来自文件。
         assert_eq!(ask(Some("1.2.4"), "de-DE"), None);
         assert_eq!(ask(None, "de-DE"), None);
         assert_eq!(notes_to_relocalize(None, Some("1.2.3"), "de-DE"), None);
     }
 
-    /// The interface's language when the release has its notes, else the
-    /// one the dialog falls back to; a manifest without the list has none.
+    /// 版本有对应语言的更新内容时用界面语言，否则用对话框回退的语言；
+    /// 没有该列表的清单则没有。
     #[test]
     fn notes_are_downloaded_in_the_interface_language_or_its_fallback() {
         let raw = serde_json::json!({ "notes": ["zh-CN", "zh-TW", "en-US", "de-DE", "x", 1] });
@@ -2152,9 +2227,9 @@ mod tests {
         }
     }
 
-    /// The direct route connects to GitHub alone. A manifest that names
-    /// another host (one a proxy answered with, say) fails on it, before any
-    /// request; proxies keep their own host.
+    /// 直连路径只连接 GitHub。
+    /// 清单指向其他主机（例如代理返回的主机）时会在任何请求之前失败；
+    /// 代理保留自己的主机。
     #[test]
     fn a_direct_download_goes_to_github_only() {
         let (version, arch) = ("1.2.3", "x64");
@@ -2172,7 +2247,7 @@ mod tests {
         let foreign = [
             format!("https://downloads.example.net/v{version}/{file}"),
             format!("https://github.com.example.net/v{version}/{file}"),
-            // The mirror, but not this release's entry there.
+            // 镜像，但不是该版本在镜像上的条目。
             format!("{OFFICIAL_DOWNLOADS}/v1.2.2/{file}"),
         ];
         for original in foreign.map(|url| Url::parse(&url).unwrap()) {
@@ -2187,26 +2262,11 @@ mod tests {
                     .artifact_for(&original, version, arch)
                     .is_err()
             );
-            let proxied = ReleaseSource::Proxy("https://example.org/".into())
+            let custom = ReleaseSource::Custom("https://example.org/".into())
                 .artifact_for(&original, version, arch)
                 .unwrap();
-            assert_eq!(proxied.host_str(), Some("example.org"));
+            assert_eq!(custom, original);
         }
-    }
-
-    #[test]
-    fn proxy_addresses_are_checked() {
-        assert_eq!(
-            normalize_proxy(" https://p.example ").unwrap(),
-            "https://p.example/"
-        );
-        assert_eq!(
-            normalize_proxy("https://p.example/gh/").unwrap(),
-            "https://p.example/gh/"
-        );
-        assert!(normalize_proxy("http://p.example/").is_err());
-        assert!(normalize_proxy("https://p.example/?u=").is_err());
-        assert!(normalize_proxy("p.example").is_err());
     }
 
     #[test]
@@ -2224,13 +2284,13 @@ mod tests {
         assert_eq!(file_name(""), None);
     }
 
-    // Signed with throwaway keys, never a release key.
+    // 用一次性密钥签名，绝不使用发布密钥。
     use crate::update_signature::tests::{DATA, DATA_SIG, TEST_KEY, keys, pq_key};
     use crate::update_signature::verify_signed;
-    /// `DATA`, signed without a version.
+    /// 不带版本签名的 `DATA`。
     const DATA_SIG_UNVERSIONED: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRUTFnZVdheU5zTEUvbURUZlN0SGlaRGdENVVoNkhHR0N2WDhFeTNQTXc4d2w1YWowTER1QmpvL0pNck51L3YxTmkwOUtid0ZWa0tmL1JxRFA2MlFXR3pBU3IwNGhXUWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMTg2NDgwCWZpbGU6ZGF0YS5iaW4KMW56UFRSTUlyNC9wcFI5aS8wd09xcVZPemp5K2c2VFVwU09CMWRpelpEMlFlSG0yc1ZEMnoxanNYcmROUUd4VFhKeTM2YkxhRTRyMjQyOUFuM0lHRGc9PQo=";
     const NOTES: &str = r####"{"version":"1.2.3","releases":[{"version":"1.2.3","date":"2026-10-20","notes":"### Fixes\n\n- A fix"},{"version":"1.2.2","date":"2026-10-01","notes":"- Older"}]}"####;
-    /// `NOTES`, signed for version 1.2.3.
+    /// 为版本 1.2.3 签名的 `NOTES`。
     const NOTES_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRUTFnZVdheU5zTE5IZ3o5cVhFN0RzaEV0U2dYM0ZsMXlQMHZodjhlNThjdG9NT2Fnb1JDSEVROWpTRG9CWWwrY0RZd1hkeWhZOHlYVmJnUklaaFRXZjFJcEt2UHZLbXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMTg2NDkxCWZpbGU6bm90ZXMuanNvbgl2ZXJzaW9uOjEuMi4zCjlrWXp3SUNUazB3MGJ2ZmI5L1psVUtKUkhHMjFRQ1Z3SzhJOVlUT05rUWl5Zmg2Z2VHaU52aFE3YXY3RG9TYm5yNEYxWHJiQWhONUxJc21oMWkrSEFnPT0K";
 
     #[test]
@@ -2238,7 +2298,7 @@ mod tests {
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.3").is_ok());
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "v1.2.3").is_ok());
         assert!(verify_signed(b"argus signed datA", DATA_SIG, TEST_KEY, "1.2.3").is_err());
-        // Another version's signature cannot vouch for this one.
+        // 另一个版本的签名不能为此版本作保。
         assert!(verify_signed(DATA, DATA_SIG, TEST_KEY, "1.2.4").is_err());
         assert!(verify_signed(DATA, DATA_SIG_UNVERSIONED, TEST_KEY, "1.2.3").is_err());
         assert!(verify_signed(DATA, "not base64", TEST_KEY, "1.2.3").is_err());
@@ -2267,8 +2327,8 @@ mod tests {
         assert!(notes_for(Some(&signed), &keys, "1.2.3").is_some());
         assert!(notes_for(Some(&altered), &keys, "1.2.3").is_none());
         assert!(notes_for(None, &keys, "1.2.3").is_none());
-        // The notes a manifest carries name no language: they cannot pass
-        // for a language's file.
+        // 清单携带的更新内容没有语言：
+        // 不能冒充语言文件。
         assert!(open_notes(&signed, &keys, "1.2.3", Some("en-US")).is_err());
 
         let manifest = serde_json::json!({
@@ -2294,18 +2354,18 @@ mod tests {
         });
         let found = signed_notes(&manifest).unwrap();
         assert!(open_notes(&found, &required, "1.2.3", None).is_ok());
-        // An installer's signature does not vouch for the notes.
+        // 安装包的签名不能为更新内容作保。
         let installer = pq.sign(INSTALLER, "1.2.3", NOTES.as_bytes()).unwrap();
         assert!(open_notes(&notes(NOTES, Some(installer)), &required, "1.2.3", None).is_err());
         assert!(open_notes(&notes(NOTES, None), &required, "1.2.3", None).is_err());
-        // Until they are required, notes without one still show.
+        // 在成为必需之前，没有后量子签名的更新内容仍会显示。
         assert!(open_notes(&notes(NOTES, None), &keys(Some(&pq), false), "1.2.3", None).is_ok());
     }
 
-    /// A post-quantum signature that is not text counts as none, as an
-    /// installer's does: the notes still show while such signatures are
-    /// optional, and not once they are required. The notes and their
-    /// minisign signature must still be text.
+    /// 非文本的后量子签名视为没有，与安装包相同：
+    /// 可选时更新内容仍会显示，
+    /// 必需时不会显示。
+    /// 更新内容及其 minisign 签名仍必须是文本。
     #[test]
     fn a_malformed_optional_post_quantum_signature_leaves_the_notes() {
         use serde_json::json;
@@ -2338,7 +2398,7 @@ mod tests {
 
     #[test]
     fn kept_installer_records_keep_their_signatures() {
-        // Written by a release before post-quantum signatures: still read.
+        // 由后量子签名之前版本写入：仍可读取。
         let old: Pending = serde_json::from_str(
             r#"{"version":"1.2.3","channel":"stable","file":"Argus_1.2.3_x64-setup.exe","signature":"s","date":null,"signedNotes":null,"source":null}"#,
         )
@@ -2353,7 +2413,7 @@ mod tests {
         let again: Pending = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
         assert_eq!(again.pq_signature.as_deref(), Some("pq"));
         assert_eq!(again.notes_locales, None);
-        // Notes from a language's file keep the languages the release has.
+        // 来自语言文件的更新内容保留该版本提供的语言。
         let split = Pending {
             notes_locales: Some(vec!["zh-CN".into(), "de-DE".into()]),
             ..again
@@ -2379,9 +2439,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(payload.releases[0].translations["en-US"], "- A fix");
-        // Notes signed before translations existed still read.
+        // 在翻译出现之前签名的更新内容仍可读取。
         assert!(payload.releases[1].translations.is_empty());
-        // The interface gets them; an entry without any has no field for them.
+        // 界面会得到它们；没有任何翻译的条目没有该字段。
         let sent = serde_json::to_value(&payload.releases).unwrap();
         assert_eq!(sent[0]["translations"]["en-US"], "- A fix");
         assert!(sent[1].get("translations").is_none());
@@ -2389,8 +2449,8 @@ mod tests {
 
     #[test]
     fn the_log_gets_fixed_words_in_any_interface_language() {
-        // The dialog's text (`describe`) is in the interface language; the log
-        // classifies the error itself.
+        // 对话框文本（`describe`）使用界面语言；
+        // 日志自行归类错误。
         for (error, logged) in [
             (Error::MissingSignedVersion, SIGNATURE),
             (Error::Minisign, SIGNATURE),
@@ -2409,8 +2469,8 @@ mod tests {
             Some(SIGNATURE)
         );
 
-        // An installer that did not start: its error code, never the system's
-        // message around it.
+        // 未能启动的安装包：记录错误码，
+        // 从不记录系统消息。
         let Failure::Other { logged, .. } = Failure::io(&std::io::Error::from_raw_os_error(5))
         else {
             panic!("an io error is another failure");
@@ -2438,40 +2498,40 @@ mod tests {
         inner
     }
 
-    /// Switching channels while a check fetches, with a check of the new
-    /// channel asked for (automatic checks on, or "Check now"): the check
-    /// drops what it found for the old channel and looks again.
+    /// 检查获取期间切换频道，且新频道被请求检查（自动检查开启或"立即检查"）：
+    /// 该检查会丢弃旧频道的结果
+    /// 并重新查找。
     #[test]
     fn a_check_drops_what_it_finds_after_a_channel_switch_and_looks_again() {
         let mut inner = ready("0.2.0");
         let first = inner.begin_check().unwrap();
         assert_eq!(inner.begin_check(), None, "one check at a time");
         assert_eq!(inner.status.state, UpdatePhase::Ready, "answered by it");
-        // The kept update goes, and the check's result for the old channel
-        // no longer applies.
+        // 保留的更新被删除，
+        // 旧频道的检查结果不再适用。
         assert!(inner.reset());
         assert!(inner.ready.is_none());
         assert_eq!(inner.status.state, UpdatePhase::Idle);
         assert!(!inner.current(first));
-        // The new channel is asked for: it follows the running check.
+        // 新频道被请求检查：它排在正在运行的检查之后。
         assert_eq!(inner.begin_check(), None);
         assert_eq!(inner.status.state, UpdatePhase::Checking);
         assert_eq!(inner.begin_check(), None, "asked for once");
-        // It runs again for the new channel, then ends.
+        // 它会为新频道再次运行，然后结束。
         let second = inner.end_check(first).unwrap();
         assert!(inner.current(second));
         assert_eq!(inner.end_check(second), None);
         assert_eq!(inner.begin_check(), Some(second));
         assert_eq!(inner.end_check(second), None);
-        // With no check running, a reset just goes idle.
+        // 没有检查运行时，重置只会回到空闲状态。
         assert!(inner.reset());
         assert_eq!(inner.status.state, UpdatePhase::Idle);
     }
 
-    /// Switching channels while a check fetches, with nothing asked for
-    /// since (automatic checks off, or onboarding not yet behind): the
-    /// check drops what it found for the old channel and ends there, with
-    /// no second request.
+    /// 检查获取期间切换频道，但之后没有请求检查
+    /// （自动检查关闭或尚未完成引导流程）：
+    /// 该检查会丢弃旧频道的结果并就此结束，
+    /// 不再发出第二次请求。
     #[test]
     fn a_channel_switch_unasked_for_ends_the_check_under_way() {
         let mut inner = Inner::new(UpdateStatus::default());
@@ -2482,14 +2542,14 @@ mod tests {
         assert!(!inner.current(first));
         assert_eq!(inner.end_check(first), None, "no check of the new channel");
         assert_eq!(inner.status.state, UpdatePhase::Idle);
-        // "Check now" afterwards checks the new channel.
+        // 之后的"立即检查"会检查新频道。
         let second = inner.begin_check().unwrap();
         assert_ne!(second, first);
         assert!(inner.current(second));
         assert_eq!(inner.end_check(second), None);
 
-        // Asked for, then switched again with nothing asked for: the request
-        // was for a channel left behind too.
+        // 请求过检查，随后再次切换且没有新的请求：
+        // 该请求也是针对已离开的频道。
         let third = inner.begin_check().unwrap();
         assert!(inner.reset());
         assert_eq!(inner.begin_check(), None);
@@ -2500,8 +2560,8 @@ mod tests {
         assert!(inner.begin_check().is_some(), "none running");
     }
 
-    /// A check asked for while one of the same channel runs is answered by
-    /// that one: it neither says anything new nor runs twice.
+    /// 同一频道已有检查运行时请求的检查由它代为完成：
+    /// 既不会给出新结果，也不会运行两次。
     #[test]
     fn a_check_asked_for_during_one_of_its_channel_is_answered_by_it() {
         let mut inner = Inner::new(UpdateStatus::default());
@@ -2520,17 +2580,17 @@ mod tests {
         assert_eq!(installing.version, "0.2.0");
         assert_eq!(inner.status.state, UpdatePhase::Installing);
         assert!(inner.start_install().is_none(), "installing already");
-        // A newer release found by the quiet check meanwhile is not applied,
-        // nor taken as the offer to fall back to.
+        // 期间静默检查发现的较新版本不会被应用，
+        // 也不会作为回退的提供项。
         assert!(!inner.current(generation));
         assert!(!inner.reset());
         assert_eq!(inner.end_check(generation), None);
-        // The administrator prompt declined: the same update offered again.
+        // 管理员提示被拒绝：再次提供同一个更新。
         inner.install_failed(false, None);
         assert_eq!(inner.status.state, UpdatePhase::Ready);
         assert_eq!(inner.status.version.as_deref(), Some("0.2.0"));
         assert_eq!(inner.ready.as_ref().unwrap().version, "0.2.0");
-        // Only an installing state is ended by the install.
+        // 安装只会结束正在安装的状态。
         inner.install_failed(true, Some("changed".into()));
         assert_eq!(inner.status.state, UpdatePhase::Ready);
         inner.start_install().unwrap();
@@ -2539,11 +2599,11 @@ mod tests {
         assert!(inner.ready.is_none());
     }
 
-    /// A check that finds an older release than the installer kept, still
-    /// newer than this copy (the manifest went back: the kept release was
-    /// withdrawn), offers the kept one no more, even when the older release
-    /// then fails to download. A newer release's failed download leaves the
-    /// kept one offered.
+    /// 检查发现比保留的安装包更旧的版本，但仍比当前副本新
+    /// （清单回退：保留的版本已被撤回）时，不再提供保留的版本，
+    /// 即使较旧的版本随后下载失败也是如此。
+    /// 较新版本下载失败
+    /// 则保留原有的提供项。
     #[test]
     fn a_withdrawn_release_is_not_offered_again() {
         let found = |version: &str| UpdateStatus {
@@ -2573,14 +2633,14 @@ mod tests {
         );
         assert_eq!(inner.start_install().unwrap().version, "0.8.0");
 
-        // The kept release found again: nothing to download.
+        // 再次找到保留的版本：无需下载。
         let mut inner = ready("0.8.0");
         let taken = take_up(&mut inner, found("0.8.0"), "");
         assert!(!taken.download && !taken.withdrawn);
         assert_eq!(inner.status.state, UpdatePhase::Ready);
 
-        // Another build of the kept release, which ranks the same: not a
-        // withdrawal, so the kept one stays offered should it fail.
+        // 保留版本的另一个构建，优先级相同：不算撤回，
+        // 因此若失败仍保留原提供项。
         let mut inner = ready("0.9.0+2");
         let taken = take_up(&mut inner, found("0.9.0+1"), "");
         assert!(taken.download);
@@ -2592,8 +2652,8 @@ mod tests {
         );
     }
 
-    /// A check waits until the installer kept from the last run is read
-    /// back (`start`), so that it can withdraw that installer as well.
+    /// 检查会等待上次运行保留的安装包被读回（`start`），
+    /// 以便也能撤回它。
     #[test]
     fn checks_wait_for_the_kept_installer() {
         use futures_util::FutureExt;
@@ -2613,12 +2673,12 @@ mod tests {
         };
         assert!(take_up(&mut inner, found, "").withdrawn);
         drop(inner);
-        // Later checks do not wait.
+        // 后续检查不再等待。
         assert!(Box::pin(restored(&updates)).now_or_never().is_some());
     }
 
-    /// Without the updater's thread (none could be made), nothing reads the
-    /// kept installer back, so checks do not wait for it.
+    /// 没有更新器线程（无法创建）时，没有人读回保留的安装包，
+    /// 因此检查不等待。
     #[test]
     fn checks_do_not_wait_without_the_updater_thread() {
         use futures_util::FutureExt;
@@ -2626,7 +2686,7 @@ mod tests {
             Mutex::new(Inner::new(UpdateStatus::default())),
             tokio::sync::watch::Sender::new(false),
         );
-        // No thread can reserve a stack this large.
+        // 没有线程能预留这么大的栈。
         let builder = std::thread::Builder::new().stack_size(1 << 62);
         spawn_worker(builder, &updates, || {});
         assert!(Box::pin(restored(&updates)).now_or_never().is_some());
@@ -2642,9 +2702,9 @@ mod tests {
         assert!(!newer("x", "0.1.0"));
     }
 
-    /// The stable channel offers releases alone: an installer kept for a
-    /// prerelease is not offered there either (a manifest naming one fails
-    /// its source, `update_transport`). The beta channel takes both.
+    /// 稳定频道仅提供正式版本：为预发布版本保留的安装包也不会在那里提供
+    /// （列出预发布版本的清单会使该源失败，见 `update_transport`）。
+    /// beta 频道两者都接受。
     #[test]
     fn the_stable_channel_takes_no_prereleases() {
         let (stable, beta) = (UpdateChannel::Stable, UpdateChannel::Beta);
@@ -2670,12 +2730,12 @@ mod tests {
         assert!(!restorable(&kept("999.0.0-beta.1", stable), stable));
         assert!(restorable(&kept("999.0.0-beta.1", beta), beta));
         assert!(restorable(&kept("999.0.0", beta), beta));
-        // Kept in the other channel, or no newer than this copy.
+        // 保留在另一个频道，或不比当前副本新。
         assert!(!restorable(&kept("999.0.0", beta), stable));
         assert!(!restorable(&kept("0.0.1", stable), stable));
     }
 
-    /// A folder of its own for one test, removed with what is in it.
+    /// 单个测试专用的文件夹，连同其中内容一起删除。
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -2686,7 +2746,7 @@ mod tests {
             Self(root)
         }
 
-        /// `<folder>\updates\<name>`, written with `content`.
+        /// 写入 `content` 的 `<folder>\updates\<name>`。
         fn installer(&self, folder: &str, name: &str, content: &[u8]) -> PathBuf {
             let updates = self.0.join(folder).join("updates");
             fs::create_dir_all(&updates).unwrap();
@@ -2698,7 +2758,7 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            // Links are removed, never followed.
+            // 删除链接，从不跟随链接。
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -2731,15 +2791,15 @@ mod tests {
         .unwrap();
     }
 
-    /// Makes `link` a directory junction to `target`, or points it there
-    /// again: a junction needs no privilege, unlike a symbolic link.
+    /// 将 `link` 设为指向 `target` 的目录 junction，或再次指向那里：
+    /// junction 不需要特权，不同于符号链接。
     fn junction(link: &Path, target: &Path) {
         let _ = fs::create_dir(link);
         let substitute: Vec<u16> = format!(r"\??\{}", target.display())
             .encode_utf16()
             .collect();
         let length = (substitute.len() * 2) as u16;
-        // IO_REPARSE_TAG_MOUNT_POINT, then the name offsets and lengths.
+        // IO_REPARSE_TAG_MOUNT_POINT，然后是名称的偏移量和长度。
         let mut data = 0xa000_0003u32.to_le_bytes().to_vec();
         for value in [length + 12, 0, 0, length, length + 2, 0] {
             data.extend_from_slice(&value.to_le_bytes());
@@ -2751,7 +2811,7 @@ mod tests {
         set_reparse_point(link, 0x4000_0000, &data);
     }
 
-    /// Opens the installer as `launch` does.
+    /// 按 `launch` 的方式打开安装包。
     fn open_installer(path: &Path) -> fs::File {
         use std::os::windows::fs::OpenOptionsExt;
         fs::OpenOptions::new()
@@ -2761,10 +2821,10 @@ mod tests {
             .unwrap()
     }
 
-    /// The installer starts from where the checked file is: a link on the
-    /// way there (the junction that moving AppData leaves, say) can be
-    /// pointed elsewhere after the check. The open file keeps itself and
-    /// the folders on its real path in place, with no handle on them.
+    /// 安装包从已检查文件所在位置启动：
+    /// 检查后通往那里的路径上的链接（例如移动 AppData 后留下的 junction）
+    /// 可能被指向别处。打开的文件会保持自身及其真实路径上的文件夹不变，
+    /// 且无需持有它们的句柄。
     #[test]
     fn the_installer_that_starts_is_the_one_checked() {
         let scratch = Scratch::new("update-launch");
@@ -2790,8 +2850,8 @@ mod tests {
         );
     }
 
-    /// A folder on the real path that is a link fails: its target could
-    /// change while the file is open.
+    /// 真实路径上存在链接文件夹时会失败：
+    /// 文件打开期间其目标可能变化。
     #[test]
     fn folders_that_are_links_are_refused() {
         let scratch = Scratch::new("update-folders");
@@ -2810,8 +2870,8 @@ mod tests {
         );
     }
 
-    /// The shell gets the real path in its usual form, as long as that form
-    /// leads to the same place and still names the installer.
+    /// 只要常规形式指向同一位置且仍名为安装包，
+    /// shell 会得到常规形式的真实路径。
     #[test]
     fn the_shell_gets_the_real_path_in_its_usual_form() {
         let name = std::ffi::OsStr::new("Argus_1.2.3_x64-setup.exe");
@@ -2821,7 +2881,7 @@ mod tests {
                 r"\\?\C:\Users\a\AppData\Local\dev.argus.taskmanager\updates\Argus_1.2.3_x64-setup.exe",
                 r"C:\Users\a\AppData\Local\dev.argus.taskmanager\updates\Argus_1.2.3_x64-setup.exe",
             ),
-            // AppData moved to another drive, or kept on a network share.
+            // AppData 移到另一个盘，或保存在网络共享上。
             (
                 r"\\?\D:\Local\updates\Argus_1.2.3_x64-setup.exe",
                 r"D:\Local\updates\Argus_1.2.3_x64-setup.exe",
@@ -2838,11 +2898,11 @@ mod tests {
             assert_eq!(usual(real).as_deref(), Some(Path::new(expected)), "{real}");
         }
         for real in [
-            // Another name: the shell would take it for another type of file.
+            // 另一个名称：shell 会把它当成另一种类型的文件。
             r"\\?\C:\updates\Argus_1.2.3_x64-setup.scr",
-            // In the usual form the folder "a." is "a", another folder.
+            // 常规形式下文件夹 "a." 会变成 "a"，那是另一个文件夹。
             r"\\?\C:\a.\updates\Argus_1.2.3_x64-setup.exe",
-            // No usual form.
+            // 没有常规形式。
             r"\\?\Volume{6ec3ebe2-0000-0000-0000-100000000000}\updates\Argus_1.2.3_x64-setup.exe",
             r"C:\updates\Argus_1.2.3_x64-setup.exe",
         ] {
@@ -2850,15 +2910,15 @@ mod tests {
         }
     }
 
-    /// A file that became a reparse point after it was opened may lead
-    /// elsewhere by its path: it is not started.
+    /// 打开后变成重解析点的文件可能通过其路径引向别处：
+    /// 不会启动它。
     #[test]
     fn an_installer_turned_into_a_link_is_not_started() {
         let scratch = Scratch::new("update-tagged");
         let path = scratch.installer("real", "Argus_1.2.3_x64-setup.exe", b"checked");
         let file = open_installer(&path);
-        // A third-party tag no filter handles, set through a handle that
-        // only writes attributes: share modes do not keep that out.
+        // 过滤器不处理的第三方标记，通过只写属性的句柄设置：
+        // 共享模式无法阻止。
         let mut data = 0x0000_1234u32.to_le_bytes().to_vec();
         data.extend_from_slice(&4u16.to_le_bytes());
         data.extend_from_slice(&0u16.to_le_bytes());

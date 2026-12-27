@@ -83,7 +83,8 @@ pub struct UpdateStatus {
     pub checks_ended: u64,
 }
 
-/// The verified installer of `version`, on disk.
+/// 校验通过的 `version` 安装包，位于磁盘上。
+#[allow(dead_code)]
 #[derive(Clone)]
 pub(crate) struct Ready {
     pub(crate) version: String,
@@ -92,6 +93,7 @@ pub(crate) struct Ready {
     pub(crate) pq_signature: Option<String>,
 }
 
+#[allow(dead_code)]
 pub(crate) struct Inner {
     pub(crate) status: UpdateStatus,
     pub(crate) ready: Option<Ready>,
@@ -109,6 +111,7 @@ pub(crate) struct Inner {
     ended: u64,
 }
 
+#[allow(dead_code)]
 impl Inner {
     pub(crate) fn new(status: UpdateStatus) -> Self {
         Self {
@@ -226,9 +229,9 @@ impl Inner {
     }
 }
 
-/// The updater's state as `Host` holds it, and whether the installer kept
-/// from the last run has been read back (`updater::start`), which checks
-/// wait for.
+/// 宿主持有的更新状态。第二个字段标记保留的安装包是否已从上次运行恢复
+/// （`updater::start`），检查会等待它。
+#[allow(dead_code)]
 pub struct Updates(
     pub(crate) Mutex<Inner>,
     pub(crate) tokio::sync::watch::Sender<bool>,

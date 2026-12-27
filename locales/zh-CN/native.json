@@ -72,6 +72,7 @@
   "updater": {
     "devBuild": "开发版不检查更新。",
     "noPublicKey": "此版本没有配置更新签名公钥，无法验证更新。",
+    "manualDownload": "默认不自动更新，可在“设置 → 更新”中选择更新源与地址，或自行在 github.com 下载安装。",
     "proxyInvalid": "代理地址无效",
     "proxyNotHttps": "代理地址必须以 https:// 开头",
     "proxyQuery": "代理地址不能包含 ? 或 #",

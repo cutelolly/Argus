@@ -38,6 +38,7 @@
   },
   "pause": "Pausar atualizações",
   "resume": "Retomar atualizações",
+  "openUrlUnsupported": "Somente links https:// podem ser abertos.",
   "window": {
     "onTop": "Sempre no topo",
     "onTopOff": "Desativar sempre no topo"

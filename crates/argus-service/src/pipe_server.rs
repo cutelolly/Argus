@@ -261,6 +261,15 @@ fn spawn_workers<T: Send + 'static>(
 fn handle_client(pipe: HANDLE, owner: &str, stop: HANDLE, context: &Context) -> Result<()> {
     let request: Request = receive(pipe, Some(stop), Instant::now() + READ_TIMEOUT)?;
     let pid = security::authenticate(pipe, owner)?;
+    // 只接受 Argus 自身的可执行文件发来的请求；发布构建还要求其位于受保护
+    // 安装目录或带有与服务相同的发布者签名，拒绝同账户下的其它普通进程。
+    if !security::argus_client(pid) {
+        argus_core::diagnostics::warn(
+            "service IPC rejected client",
+            format!("pid={pid} reason=not_argus_executable"),
+        );
+        return Err(5);
+    }
     // Never run a request of another protocol. A v13+ client understands an
     // explicit ProtocolMismatch reply in a single RTT (including periodic
     // reads and rule calls); older (< 13) clients expect the pipe to close

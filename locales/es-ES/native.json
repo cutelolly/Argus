@@ -76,6 +76,7 @@
   "updater": {
     "devBuild": "Las compilaciones de desarrollo no buscan actualizaciones.",
     "noPublicKey": "Esta versión no tiene configurada la clave pública de firma de actualizaciones, por lo que no se pueden verificar las actualizaciones.",
+    "manualDownload": "No se actualiza automáticamente de forma predeterminada. Elige una fuente y dirección de actualización en Configuración → Actualizaciones o descárgala e instálala manualmente desde github.com.",
     "proxyInvalid": "Dirección proxy no válida",
     "proxyNotHttps": "La dirección del proxy debe comenzar con https://",
     "proxyQuery": "La dirección del proxy no puede contener «?» ni «#».",

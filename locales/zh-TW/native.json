@@ -72,6 +72,7 @@
   "updater": {
     "devBuild": "開發版不檢查更新。",
     "noPublicKey": "此版本未設定更新簽章公開金鑰，無法驗證更新。",
+    "manualDownload": "預設不自動更新，可在「設定 → 更新」中選擇更新來源與位址，或自行在 github.com 下載安裝。",
     "proxyInvalid": "Proxy 位址無效",
     "proxyNotHttps": "Proxy 位址必須以 https:// 開頭",
     "proxyQuery": "Proxy 位址不能包含 ? 或 #",

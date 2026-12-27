@@ -603,6 +603,18 @@
       "desc": "Ist das Fenster im Infobereich ausgeblendet oder nicht im Vordergrund, meldet eine Windows-Benachrichtigung neue Versionen. Ein Klick darauf zeigt die Neuerungen. Ausgeschaltet zeigt nur das Fenster den Hinweis.",
       "manual": "Die automatische Updatesuche ist aus: Neue Versionen werden nur nach einem Klick auf „Nach Updates suchen“ gemeldet.",
       "trayHidden": "Das Symbol im Infobereich ist ausgeblendet: Neue Versionen meldet das Fenster beim Öffnen."
+    },
+    "source": {
+      "label": "Update-Quelle",
+      "desc": "Legt fest, wo das Update-Manifest gelesen wird. Eine eigene Adresse kann auf einen eigenen Mirror oder Proxy zeigen und muss https verwenden.",
+      "auto": "Automatisch (GitHub, offizieller Mirror)",
+      "github": "Nur GitHub",
+      "mirror": "Nur offizieller Mirror",
+      "custom": "Eigene Adresse"
+    },
+    "address": {
+      "label": "Eigene Update-Adresse",
+      "desc": "Eine https-Adresse des Update-Manifests (z. B. https://example.com/latest-v2.json) oder eine Basisadresse, die die Manifestdateien bereitstellt; wird nur verwendet, wenn die Update-Quelle eine eigene Adresse ist."
     }
   },
   "about": {

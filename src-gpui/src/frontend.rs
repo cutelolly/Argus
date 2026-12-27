@@ -1,4 +1,8 @@
 //! Native views share the existing sampling and application services.
+// 发布构建排除了 `--test` 测试控制模块，其中只供界面探测与测试使用的辅助项
+// 在发布构建中不再被引用；把允许未使用代码的范围限制在这几个界面模块内。
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
+
 mod answers;
 mod appearance;
 mod assets;
@@ -54,6 +58,7 @@ mod splitter;
 mod star;
 mod state;
 mod tables;
+#[cfg(debug_assertions)]
 mod test_control;
 mod theme;
 mod tips;
@@ -956,6 +961,8 @@ impl Desktop {
             }
         })
         .detach();
+        // 发布构建不编译测试控制线程：它只存在于开发构建与测试工具中。
+        #[cfg(debug_assertions)]
         if options.test || options.control_stdin {
             let host = host.clone();
             let test = options.test;
@@ -1151,11 +1158,6 @@ pub(crate) fn run(
     }
     Ok(())
 }
-/// Writes the interface preferences still queued (they are saved in the
-/// background), for exits that skip the application quit handlers.
-pub(crate) fn flush_preferences() {
-    prefs::flush(Duration::from_secs(2));
-}
 /// Opt-in record of UI-thread work outside drawing, for the frame trace
 /// (`ARGUS_GPUI_FRAME_TRACE`): what ran and for how long, on the probe's clock.
 fn trace_work(event: &str, detail: Option<&str>, started: Instant) {
@@ -1191,6 +1193,11 @@ impl Render for DesktopRoot {
             .child(self.hundred.clone())
             .child(self.scrim.clone())
     }
+}
+
+/// 退出前把界面偏好写入文件（最多等待两秒）。
+pub(crate) fn flush_preferences() {
+    prefs::flush(std::time::Duration::from_secs(2));
 }
 
 #[cfg(test)]

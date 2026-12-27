@@ -21,7 +21,7 @@
 
 ### 特权服务
 
-特权服务根据调用账户和命令类型授权，内核传感器通过固定的 PawnIO 模块读取。权限边界见[特权服务](../architecture/privileged-service.md)。
+特权服务根据调用账户和命令类型授权，内核传感器通过固定的 PawnIO 模块读取；同账户调用者的 confused deputy 边界、调用方路径与签名限制、受保护目录中的写操作审计文件与驱动安装校验见[特权服务](../architecture/privileged-service.md#同账户调用与威胁边界)。
 
 ### 更新签名
 

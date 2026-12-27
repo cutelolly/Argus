@@ -1,5 +1,9 @@
 //! Native window lifecycle, backdrop, tray, the taskbar monitor and
 //! visibility-driven sampling.
+// 发布构建排除了 `--test` 测试控制模块，其中只供界面探测与测试使用的辅助项
+// 在发布构建中不再被引用；把允许未使用代码的范围限制在这几个界面模块内。
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
+
 pub(crate) mod desk;
 pub(crate) mod displays;
 pub(crate) mod flyout;
@@ -43,7 +47,9 @@ pub use foreground::{
 pub(crate) use foreground::{ignored_pointer, ignores_pointer, show_task_manager};
 pub(crate) use gdi_icon::{TaskbarGroup, TaskbarLook, clear_preview_painter};
 pub use gdi_icon::{taskbar_color, taskbar_preview};
-pub use main_wndproc::{mark_right_press, right_press, sample_anchor, tray_hover};
+pub use main_wndproc::right_press;
+#[cfg(debug_assertions)]
+pub use main_wndproc::{mark_right_press, sample_anchor, tray_hover};
 pub(crate) use taskbar::{Adjust as TaskbarAdjust, Adjusted as TaskbarAdjusted};
 pub(crate) use taskbar_draw::default_family as taskbar_default_family;
 pub(crate) use taskbar_draw::text_image;

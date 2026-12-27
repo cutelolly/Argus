@@ -207,18 +207,18 @@ fn win32_code(code: u32) -> u32 {
     }
 }
 
-/// Installs a driver package from the INF file the user picked.
+/// 安装驱动包：只接受受信任账户持有、普通用户不可写、且带有效目录签名（.cat）
+/// 的本地 INF。服务以 SYSTEM 运行，收敛后同账户普通进程无法借它静默安装任意驱动。
 pub fn install_driver(inf_path: &str) -> DeviceOpOutcome {
     #[cfg(windows)]
     {
         use windows::Win32::Devices::DeviceAndDriverInstallation::{
-            DIINSTALLDRIVER_FLAGS, DiInstallDriverW,
+            DIINSTALLDRIVER_FLAGS, DiInstallDriverW, SP_INF_SIGNER_INFO_V2_W, SetupVerifyInfFileW,
         };
         use windows::core::{BOOL, PCWSTR};
-        // The service runs elevated: confirm the validated path names a real
-        // local file that is not a reparse point before handing it to Setup.
+        // 服务以高权限运行：先确认路径是真实本地文件（非重解析点）。
+        let path = std::path::Path::new(inf_path);
         let local_file = (|| -> bool {
-            let path = std::path::Path::new(inf_path);
             let Ok(meta) = std::fs::symlink_metadata(path) else {
                 return false;
             };
@@ -233,6 +233,51 @@ pub fn install_driver(inf_path: &str) -> DeviceOpOutcome {
                 ..Default::default()
             };
             audit("install_driver", None, &outcome);
+            return outcome;
+        }
+        // INF 所在目录与文件本身都必须只由 SYSTEM/Administrators/TrustedInstaller 持有和写入，
+        // 防止普通用户在可写目录放置 INF 后借服务提权安装。两个句柄一直持有到安装返回：
+        // 句柄不允许共享删除，期间无法重命名或删除 INF 与其目录，缩小校验到安装之间的 TOCTOU 窗口。
+        let trusted_path = (|| -> Option<(crate::util::Handle, crate::util::Handle)> {
+            let mut trace = crate::security::PathInspection::default();
+            let file =
+                crate::security::inspect_held(path, crate::security::Hold::Content, &mut trace)
+                    .ok()?;
+            let dir = path.parent().and_then(|dir| {
+                crate::security::inspect_held(dir, crate::security::Hold::Content, &mut trace).ok()
+            })?;
+            Some((file, dir))
+        })();
+        let Some((_inf_handle, _dir_handle)) = trusted_path else {
+            let outcome = DeviceOpOutcome {
+                ok: false,
+                win32_error: Some(5),
+                ..Default::default()
+            };
+            audit("install_driver_untrusted", None, &outcome);
+            return outcome;
+        };
+        // 要求 INF 通过目录签名（.cat）校验；未签名或签名无效的一律拒绝。
+        let signed = {
+            use std::os::windows::ffi::OsStrExt;
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut info = SP_INF_SIGNER_INFO_V2_W {
+                cbSize: std::mem::size_of::<SP_INF_SIGNER_INFO_V2_W>() as u32,
+                ..Default::default()
+            };
+            unsafe { SetupVerifyInfFileW(PCWSTR(wide.as_ptr()), None, &mut info) }.as_bool()
+        };
+        if !signed {
+            let outcome = DeviceOpOutcome {
+                ok: false,
+                win32_error: Some(0x800B_0100),
+                ..Default::default()
+            };
+            audit("install_driver_unsigned", None, &outcome);
             return outcome;
         }
         let wide: Vec<u16> = inf_path.encode_utf16().chain(std::iter::once(0)).collect();
@@ -559,5 +604,23 @@ mod tests {
         // the prefix is what the helper does, checked through the outcome.
         assert_eq!(outcome.configret, Some(51));
         assert!(!outcome.ok);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn install_driver_refuses_an_inf_in_a_user_writable_folder() {
+        let path = std::env::temp_dir().join(format!(
+            "argus-install-driver-test-{}.inf",
+            std::process::id()
+        ));
+        std::fs::write(&path, "[Version]\r\nSignature=\"$Windows NT$\"\r\n").unwrap();
+        let outcome = install_driver(&path.to_string_lossy());
+        let _ = std::fs::remove_file(&path);
+        assert!(!outcome.ok);
+        assert!(
+            matches!(outcome.win32_error, Some(5) | Some(0x800B_0100)),
+            "unexpected win32 error: {:?}",
+            outcome.win32_error
+        );
     }
 }

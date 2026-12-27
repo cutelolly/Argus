@@ -1,5 +1,8 @@
-//! Signed update transport: the manifest, the download and the check of its
-//! signatures. Application lifecycle and installation stay in updater.rs.
+//! 更新网络传输：读取清单、下载安装包并校验签名。
+//! 更新地址由调用方以 `Url` 传入，不写死具体域名，可自由设置（只允许 https）；
+//! `client`、`fetch`、`check`、`Update` 等接口保留供后续复用。
+//! 应用生命周期与安装流程仍在 `updater.rs`。
+#![allow(dead_code)]
 use crate::update_signature::{Signatures, TrustedKeys, verify_update};
 use argus_update_signature::{Arch, Artifact};
 use futures_util::{Stream, StreamExt};
@@ -7,7 +10,7 @@ use serde_json::Value;
 use std::{fmt, time::Duration};
 use url::Url;
 
-// Both x64 and ARM64 release installers fit comfortably below 512 MiB.
+/// x64 与 ARM64 的发布安装包都远小于 512 MiB。
 const MAX_INSTALLER_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -15,8 +18,7 @@ pub enum Error {
     Minisign,
     MissingSignedVersion,
     ReleaseNotFound,
-    /// A prerelease in the manifest of a channel without them: the source
-    /// sent the beta channel's.
+    /// 不接受预发布版本的频道收到了带预发布的清单：来源发来的是测试频道的内容。
     Prerelease,
     Reqwest(reqwest::Error),
 }
@@ -43,7 +45,7 @@ pub struct Update {
     pub version: String,
     pub date: Option<time::OffsetDateTime>,
     pub signature: String,
-    /// The ML-DSA signature, from releases signed with one.
+    /// 使用后量子签名发布时的 ML-DSA 签名。
     pub pq_signature: Option<String>,
     pub download_url: Url,
     pub raw_json: Value,
@@ -51,7 +53,7 @@ pub struct Update {
     keys: TrustedKeys,
 }
 
-/// A manifest's entry for one platform: the installer's address and signatures.
+/// 清单中某个平台的条目：安装包地址与签名。
 pub(crate) struct PlatformEntry {
     pub(crate) signature: String,
     pub(crate) pq_signature: Option<String>,
@@ -77,23 +79,22 @@ impl PlatformEntry {
     }
 }
 fn client(timeout: Duration) -> Result<reqwest::Client, Error> {
-    // Feeds and installers are https; a redirect must not drop to plain http.
+    // 清单与安装包均为 https；重定向不得降级为明文 http。
     Ok(reqwest::Client::builder()
         .https_only(true)
         .timeout(timeout)
         .user_agent(concat!("Argus/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
-/// The most of a manifest that is read; installed copies since 0.1 stop there.
+/// 读取的清单大小上限；0.1 起的已安装副本也在这里停止。
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 
-/// Whether the source answered that it has no such file (HTTP 404), as for
-/// the split manifest of a release before it.
+/// 来源是否答复没有该文件（HTTP 404），例如更早版本拆分的清单。
 pub fn not_found(error: &Error) -> bool {
     matches!(error, Error::Reqwest(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
-/// The body at `url`, up to `limit` bytes; `None` for an empty answer (204).
+/// 读取 `url` 的响应正文，最多 `limit` 字节；空答复（204）返回 `None`。
 pub async fn fetch(url: Url, timeout: Duration, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     let response = client(timeout)?.get(url).send().await?;
     if response.status() == reqwest::StatusCode::NO_CONTENT {
@@ -106,8 +107,8 @@ pub async fn fetch(url: Url, timeout: Duration, limit: usize) -> Result<Option<V
         .map(Some)
 }
 
-/// The release `endpoint`'s manifest offers, if newer than this copy.
-/// `prereleases`: whether the channel takes them (beta).
+/// 检查 `endpoint` 清单提供的版本，若有比当前副本更新的则返回。
+/// `prereleases` 表示该频道是否接受预发布版本（测试频道）。
 pub async fn check(
     endpoint: Url,
     keys: &TrustedKeys,
@@ -133,9 +134,8 @@ fn parse_release(
         .trim_start_matches('v')
         .to_owned();
     let remote = semver::Version::parse(&version).map_err(|_| Error::ReleaseNotFound)?;
-    // Whatever its version: a manifest sent for the wrong channel says
-    // nothing about this one's releases, while nothing newer would end the
-    // check here and withdraw a kept installer.
+    // 无论版本号如何：为另一频道发送的清单与当前频道的发布无关；否则若它低于当前
+    // 版本就会在这里结束检查并撤回已保留的安装包。
     if !prereleases && !remote.pre.is_empty() {
         return Err(Error::Prerelease);
     }
@@ -162,8 +162,7 @@ fn parse_release(
         keys: keys.clone(),
     }))
 }
-/// Reads a body of at most `limit` bytes, refusing a larger advertised
-/// length before reading and a larger body before reporting the chunk.
+/// 读取最多 `limit` 字节的响应正文：读取前拒绝声明长度超限，上报分块前拒绝正文超限。
 async fn read_installer<B: AsRef<[u8]>>(
     total: Option<u64>,
     mut stream: impl Stream<Item = Result<B, reqwest::Error>> + Unpin,
@@ -257,14 +256,14 @@ mod tests {
         assert_eq!(bytes, [1, 2, 3, 4]);
     }
 
-    /// This copy's version, as `check` reads it.
+    /// 当前副本的版本，与 `check` 读取的一致。
     fn installed() -> semver::Version {
         semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
     }
 
     #[test]
     fn a_manifest_without_a_signed_artifact_cannot_be_offered() {
-        // This machine's own platform: on ARM64 an x86_64 entry is no release at all.
+        // 使用本机自身的平台：在 ARM64 上，x86_64 条目不算发布。
         let [platform, _] = crate::platform::update_targets();
         assert!(matches!(
             parse_release(
@@ -277,10 +276,9 @@ mod tests {
         ));
     }
 
-    /// The stable channel's manifest naming a prerelease came for the beta
-    /// channel: it fails the source whether that prerelease is below, equal
-    /// to or above this copy, never meaning nothing newer. Releases count by
-    /// version alone, and the beta channel takes prereleases.
+    /// 稳定频道的清单中出现预发布版本，说明它来自测试频道：无论该预发布低于、
+    /// 等于还是高于当前副本都算来源错误，而不是没有更新。版本只按版本号比较，
+    /// 测试频道接受预发布版本。
     #[test]
     fn a_prerelease_fails_the_stable_channel_whatever_its_version() {
         let [platform, _] = crate::platform::update_targets();
@@ -343,7 +341,7 @@ mod tests {
         let signed = entry(serde_json::json!({ "pqSignature": "pq" }));
         assert_eq!(signed.signature, "signature");
         assert_eq!(signed.pq_signature.as_deref(), Some("pq"));
-        // Manifests of releases before it have none.
+        // 更早的发布清单没有后量子签名。
         assert_eq!(entry(serde_json::json!({})).pq_signature, None);
     }
     #[test]

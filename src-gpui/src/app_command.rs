@@ -1,5 +1,8 @@
 //! Strongly typed host commands, request metadata, replies, and errors.
 //! `commands::execute` carries a command out.
+// 发布构建排除了 `--test` 测试控制模块，其中只供界面探测与测试使用的辅助项
+// 在发布构建中不再被引用；把允许未使用代码的范围限制在这几个界面模块内。
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
 
 mod core_request;
 
@@ -13,7 +16,7 @@ use crate::explorer::RestartError;
 use crate::hotkey::HotkeyError;
 use crate::settings::{
     DesktopMonitorPatch, GraphicsAdapter, HistoryOptionsPatch, Language, Settings, SettingsView,
-    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, UpdateChannel, UpdateRoute,
+    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, UpdateChannel, UpdateSource,
 };
 use crate::tasks::{TaskError, TaskOptions};
 use crate::updater::{InstallError, UpdateStatus};
@@ -660,6 +663,7 @@ pub enum AppCommand {
     SetWhatsNew {
         enabled: bool,
     },
+    /// 有新版本时是否发送系统通知。
     SetUpdateNotify {
         enabled: bool,
     },
@@ -804,8 +808,8 @@ pub enum AppCommand {
     SetUpdateSettings {
         check: bool,
         channel: UpdateChannel,
-        route: UpdateRoute,
-        proxy: String,
+        source: UpdateSource,
+        url: String,
     },
     OpenReleasePage {
         version: String,
@@ -1908,9 +1912,9 @@ impl AppCommand {
             Self::SetUpdateSettings {
                 check,
                 channel,
-                route,
-                proxy,
-            } => json!({ "check": check, "channel": channel, "route": route, "proxy": proxy }),
+                source,
+                url,
+            } => json!({ "check": check, "channel": channel, "source": source, "url": url }),
             Self::OpenReleasePage { version } => json!({ "version": version }),
             Self::OpenProjectPage { page } => json!({ "page": page }),
             Self::OpenHardwareIssue { title, code } => json!({ "title": title, "code": code }),
@@ -1953,6 +1957,9 @@ impl AppCommand {
     /// resolves are here, not every command: a test that needs another adds
     /// its arm. A unit test reads the step files and refuses one that names a
     /// command this cannot build.
+    ///
+    /// 仅用于开发构建与测试的 `--test` 控制，发布构建不编译。
+    #[cfg(debug_assertions)]
     pub fn from_test_control(
         command: &str,
         args: &Value,

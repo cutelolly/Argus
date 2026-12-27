@@ -38,6 +38,7 @@
   },
   "pause": "暫停重新整理",
   "resume": "繼續重新整理",
+  "openUrlUnsupported": "只能開啟 https:// 連結。",
   "window": {
     "onTop": "置頂顯示",
     "onTopOff": "取消置頂顯示"

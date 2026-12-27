@@ -1431,9 +1431,8 @@ impl Desktop {
         )
     }
 
-    /// Any other control of a setting that another one overrides for now,
-    /// as `select_superseded` draws a drop-down: faded while `superseded`,
-    /// at full strength under the pointer, and still taking a choice.
+    /// 被其他设置暂时覆盖的控件：与 `select_superseded` 一样淡化显示，
+    /// 但鼠标悬停时恢复不透明，仍可操作。
     pub(in crate::frontend) fn superseded(
         &self,
         id: impl Into<SharedString>,

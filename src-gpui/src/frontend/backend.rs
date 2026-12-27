@@ -518,8 +518,9 @@ impl Desktop {
             let started = Instant::now();
             let trace_name = event.trace_name();
             // What ran, for the frame trace only.
-            let what = gpui_kit::gpui::profiler::phase_trace_enabled()
+            let what: Option<String> = gpui_kit::gpui::profiler::phase_trace_enabled()
                 .then(|| match &event {
+                    #[cfg(debug_assertions)]
                     HostEvent::TestControl(value) => value.as_object().map(|control| {
                         control
                             .keys()
@@ -583,6 +584,7 @@ impl Desktop {
                     changed = true;
                     self.window_picked(&outcome, window, cx);
                 }
+                #[cfg(debug_assertions)]
                 HostEvent::TestControl(value) => self.test_control(&value, window, cx),
                 HostEvent::SettingsNotSaved { command, error } => {
                     self.settings_not_saved(command, error, window, cx);

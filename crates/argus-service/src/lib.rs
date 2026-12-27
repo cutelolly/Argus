@@ -2,6 +2,7 @@
 //! operations. Driver access is restricted to fixed, read-only sensor snapshots.
 
 pub mod admin;
+mod audit;
 mod background;
 mod cleanup;
 mod device_ops;

@@ -75,6 +75,7 @@
   "updater": {
     "devBuild": "Dev builds don't check for updates.",
     "noPublicKey": "This build has no update signing public key configured, so updates can't be verified.",
+    "manualDownload": "No automatic updates by default. Choose an update source and address in Settings → Updates, or download and install manually from github.com.",
     "proxyInvalid": "Invalid proxy address",
     "proxyNotHttps": "The proxy address must start with https://",
     "proxyQuery": "The proxy address can't contain ? or #",

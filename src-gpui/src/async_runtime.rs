@@ -14,6 +14,7 @@ where
 {
     RUNTIME.spawn(task)
 }
+/// 在非异步线程（更新后台线程、测试）中等待一个异步任务完成。
 pub fn block_on<F: Future>(task: F) -> F::Output {
     RUNTIME.block_on(task)
 }

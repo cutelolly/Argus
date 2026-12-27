@@ -38,6 +38,7 @@
   },
   "pause": "Aktualisierung anhalten",
   "resume": "Aktualisierung fortsetzen",
+  "openUrlUnsupported": "Nur https://-Links können geöffnet werden.",
   "window": {
     "onTop": "Immer im Vordergrund",
     "onTopOff": "Nicht mehr im Vordergrund halten"

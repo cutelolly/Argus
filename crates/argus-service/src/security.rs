@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Security::{LookupAccountNameW, SID_NAME_USE, SidTypeDomain, SidTypeUser};
 
@@ -23,7 +23,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -276,6 +276,159 @@ pub fn authenticate(pipe: HANDLE, owner: &str) -> Result<u32> {
         std::process::abort();
     }
     result
+}
+
+/// 客户端进程的完整映像路径；读不到时返回 None。
+fn client_image_path(pid: u32) -> Option<PathBuf> {
+    if pid == std::process::id() {
+        return std::env::current_exe().ok();
+    }
+    let process =
+        Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? });
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut length,
+        )
+    }
+    .ok()?;
+    let path = String::from_utf16_lossy(&buffer[..length as usize]);
+    Some(PathBuf::from(path))
+}
+
+/// 客户端进程的映像文件名（不含目录、截断到 64 字符）；读不到时返回 None。
+/// 用于审计日志，不记录完整路径。
+pub(crate) fn client_image_name(pid: u32) -> Option<String> {
+    let path = client_image_path(pid)?;
+    let name = path.file_name()?.to_string_lossy();
+    Some(sanitized_name(&name))
+}
+
+fn sanitized_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
+/// 客户端进程是否为 Argus 自身的可执行文件（主程序、管理员副本、启动器或
+/// 任务管理器替换副本）。发布构建还要求文件位于受保护安装目录、与服务同目录，
+/// 或带有与服务可执行文件同一发布者的有效数字签名；仅改名为 `argus.exe`
+/// 放在用户可写目录的程序不能借此调用服务。
+pub(crate) fn argus_client(pid: u32) -> bool {
+    if pid == std::process::id() {
+        // 同进程客户端只出现在测试里；服务自身不会向自己发请求。
+        return true;
+    }
+    let Some(path) = client_image_path(pid) else {
+        return false;
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !argus_client_name(name) {
+        return false;
+    }
+    // 开发构建沿用文件名检查：测试副本位于临时目录且没有签名。
+    #[cfg(debug_assertions)]
+    {
+        let _ = &path;
+        true
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        trusted_client(&path)
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn trusted_client(path: &Path) -> bool {
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    let roots: Vec<PathBuf> = [
+        crate::layout::root().ok(),
+        current.parent().map(Path::to_path_buf),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    static SIGNER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let service_signer = SIGNER.get_or_init(|| verified_signer(&current));
+    trusted_client_with(path, &roots, service_signer.as_deref(), verified_signer)
+}
+
+/// 路径的签名者，仅当数字签名通过验证时返回。
+#[cfg(not(debug_assertions))]
+fn verified_signer(path: &Path) -> Option<String> {
+    use std::sync::{Arc, OnceLock};
+    static STORE: OnceLock<Arc<argus_core::SignatureStore>> = OnceLock::new();
+    let store = STORE.get_or_init(|| argus_core::SignatureStore::new(None));
+    let text = path.to_str()?;
+    let signature = store.check(text);
+    if !signature.state.verified() {
+        return None;
+    }
+    signature.signer.as_ref().map(|signer| signer.to_string())
+}
+
+/// 发布构建中判断客户端路径是否可信：必须是普通本地文件（非重解析点），
+/// 位于受保护目录或服务同目录，或具有与服务相同的有效发布者签名。
+#[cfg(any(not(debug_assertions), test))]
+fn trusted_client_with(
+    path: &Path,
+    roots: &[PathBuf],
+    service_signer: Option<&str>,
+    signer_of: impl Fn(&Path) -> Option<String>,
+) -> bool {
+    if !is_plain_file(path) {
+        return false;
+    }
+    if roots
+        .iter()
+        .any(|root| path_relation(path, root) == Some(true))
+    {
+        return true;
+    }
+    match (service_signer, signer_of(path)) {
+        (Some(expected), Some(actual)) => expected.eq_ignore_ascii_case(&actual),
+        _ => false,
+    }
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn is_plain_file(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+}
+
+fn argus_client_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "argus.exe"
+            | "argus-admin.exe"
+            | "argus-launcher.exe"
+            | "argus-taskmgr-launcher.exe"
+            | "argus-taskmgr-recover.exe"
+            | "argus-taskmgr-ui.exe"
+    ) {
+        return true;
+    }
+    // 旧版副本名带随机 GUID 后缀：argus-admin-<GUID>.exe、argus-taskmgr-ui-<GUID>.exe。
+    let legacy = |stem: &str| {
+        lower
+            .strip_prefix(stem)
+            .and_then(|rest| rest.strip_suffix(".exe"))
+            .is_some_and(|guid| {
+                guid.len() == 36 && guid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            })
+    };
+    legacy("argus-admin-") || legacy("argus-taskmgr-ui-")
 }
 
 pub fn pipe_descriptor(owner: &str) -> Result<Descriptor> {
@@ -735,6 +888,48 @@ pub(crate) mod tests {
         assert!(!unconfined(low_integrity_token().0).unwrap());
         // A client that cannot be asked about is left to `authenticate`.
         assert!(may_connect(HANDLE::default()));
+    }
+
+    #[test]
+    fn release_clients_need_a_trusted_folder_or_the_service_signer() {
+        let scratch = std::env::temp_dir().join(format!(
+            "argus-trusted-client-{:?}",
+            unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap()
+        ));
+        let privileged = scratch.join("Program Files").join("Argus Privileged");
+        let portable = scratch.join("Portable");
+        let user_dir = scratch.join("User");
+        for dir in [&privileged, &portable, &user_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let privileged_exe = privileged.join("argus-admin.exe");
+        let portable_exe = portable.join("argus.exe");
+        let user_exe = user_dir.join("argus.exe");
+        for exe in [&privileged_exe, &portable_exe, &user_exe] {
+            std::fs::write(exe, b"MZ").unwrap();
+        }
+        let roots = vec![privileged.clone(), portable.clone()];
+        let none = |_: &Path| None;
+        // 受保护特权目录与服务同目录直接放行，普通用户目录即使同名也不放行。
+        assert!(trusted_client_with(&privileged_exe, &roots, None, none));
+        assert!(trusted_client_with(&portable_exe, &roots, None, none));
+        assert!(!trusted_client_with(&user_exe, &roots, None, none));
+        // 其他位置必须签名有效且发布者与服务一致。
+        let expected = Some("Contoso Ltd");
+        let same = |_: &Path| Some("Contoso Ltd".into());
+        let other = |_: &Path| Some("Other Ltd".into());
+        assert!(trusted_client_with(&user_exe, &roots, expected, same));
+        assert!(!trusted_client_with(&user_exe, &roots, expected, other));
+        assert!(!trusted_client_with(&user_exe, &roots, None, same));
+        // 不存在的路径与目录本身都不放行。
+        assert!(!trusted_client_with(
+            &user_dir.join("missing.exe"),
+            &roots,
+            expected,
+            same
+        ));
+        assert!(!trusted_client_with(&user_dir, &roots, expected, same));
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     fn inspect_acl(sddl: &str) -> std::result::Result<(), PathError> {
@@ -1206,5 +1401,34 @@ pub(crate) mod tests {
         };
         eprintln!("TrustedInstaller lookup with restricted token: {lookup:?}");
         assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn only_argus_executables_may_call_the_service() {
+        for name in [
+            "argus.exe",
+            "Argus.EXE",
+            "argus-admin.exe",
+            "argus-launcher.exe",
+            "argus-taskmgr-ui.exe",
+            "argus-taskmgr-launcher.exe",
+            "argus-taskmgr-recover.exe",
+            "argus-admin-123e4567-e89b-12d3-a456-426614174000.exe",
+            "argus-taskmgr-ui-123e4567-e89b-12d3-a456-426614174000.exe",
+        ] {
+            assert!(argus_client_name(name), "{name} must be allowed");
+        }
+        for name in [
+            "cmd.exe",
+            "powershell.exe",
+            "notepad.exe",
+            "argus.exe.bak",
+            "argus-admin-1234.exe",
+            "argus-admin-123e4567-e89b-12d3-a456-426614174000.exe.bak",
+            "evil-argus.exe",
+            "",
+        ] {
+            assert!(!argus_client_name(name), "{name} must be refused");
+        }
     }
 }

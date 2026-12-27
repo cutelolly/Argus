@@ -281,10 +281,17 @@ mod native {
     }
 
     // 文件资源管理器并选中文件。路径不能包含 `"`，而 explorer 原样接受
-    // `/select,"path"` 形式。
+    // `/select,"path"` 形式；路径含引号或控制字符时拒绝，避免破坏参数边界。
+    fn explorer_command(explorer: &str, path: &str) -> std::io::Result<String> {
+        if path.is_empty() || path.contains('"') || path.chars().any(|c| c.is_control()) {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        }
+        Ok(format!("{} /select,\"{path}\"", quote(explorer)))
+    }
+
     fn explorer_select(path: &str) -> std::io::Result<()> {
         let explorer = crate::explorer::system_explorer().unwrap_or_else(|_| "explorer.exe".into());
-        start(&format!("{} /select,\"{path}\"", quote(&explorer))).map(drop)
+        start(&explorer_command(&explorer, path)?).map(drop)
     }
 
     // 直接启动可保留准确的进程句柄；标准权限的任务启动器只报告是否启动成功。
@@ -475,8 +482,8 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::{
-            EXIT_ARGUMENTS, EXIT_TIMEOUT, Failure, Stage, folder_handler, helper_exit, lookup,
-            outcome, query, quote, report, show, start, wait_helper, wide,
+            EXIT_ARGUMENTS, EXIT_TIMEOUT, Failure, Stage, explorer_command, folder_handler,
+            helper_exit, lookup, outcome, query, quote, report, show, start, wait_helper, wide,
         };
         use std::time::Duration;
         use windows::Win32::Foundation::{E_ABORT, E_FAIL, ERROR_CANCELLED};
@@ -555,6 +562,28 @@ mod native {
                 outcome(101),
             ] {
                 assert!(report(stage, hr).is_err());
+            }
+        }
+
+        #[test]
+        fn explorer_command_rejects_quotes_and_control_characters() {
+            let explorer = r"C:\Windows\explorer.exe";
+            assert_eq!(
+                explorer_command(explorer, r"C:\Program Files\App\app.exe").unwrap(),
+                r#""C:\Windows\explorer.exe" /select,"C:\Program Files\App\app.exe""#
+            );
+            for path in [
+                "",
+                r#"C:\Program Files\App\a"b.exe"#,
+                "C:\\Program Files\\App\\a\nb.exe",
+                "C:\\Program Files\\App\\a\rb.exe",
+                "C:\\Program Files\\App\\a\0b.exe",
+            ] {
+                assert_eq!(
+                    explorer_command(explorer, path).unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{path:?}"
+                );
             }
         }
 

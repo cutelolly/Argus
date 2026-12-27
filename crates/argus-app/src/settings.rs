@@ -202,7 +202,7 @@ pub enum UpdateChannel {
     Beta,
 }
 
-/// 更新请求如何到达 GitHub。
+/// 更新请求如何到达 GitHub（旧版字段，保留以兼容旧设置）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateRoute {
@@ -212,6 +212,21 @@ pub enum UpdateRoute {
     Direct,
     /// 只走选定的代理。
     Proxy,
+}
+
+/// 更新源：从哪里读取更新清单。更新地址由清单与 `Settings::update_url` 决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    /// 先 GitHub，再官方镜像。
+    #[default]
+    Auto,
+    /// 只从 GitHub 读取。
+    GitHub,
+    /// 只从官方镜像读取。
+    Mirror,
+    /// 使用 `Settings::update_url` 指定的自定义地址。
+    Custom,
 }
 
 /// 其中的设置分组（各监视器、历史记录内容）也按稀疏形式保存：它们的结构把
@@ -283,14 +298,19 @@ pub struct Settings {
     /// 通过用户本地管道回答 AI 客户端的只读问题（`argus --mcp`）；
     /// 关闭时管道不存在。
     pub ai_access: bool,
-    /// 在后台检查更新。
+    /// 是否自动检查更新；默认关闭，只有用户手动开启后才会在后台检查。
     pub update_check: bool,
     /// 窗口不在前台时通过 Windows 通知告知有更新；关闭时仅在窗口显示后告知
     /// 一次。
     pub update_notify: bool,
     pub update_channel: UpdateChannel,
+    /// 更新源：自动、仅 GitHub、仅官方镜像或自定义地址。
+    pub update_source: UpdateSource,
+    /// 自定义更新地址（更新清单 URL 或基础地址），仅更新源为自定义时使用。
+    pub update_url: String,
+    /// 旧版下载线路字段，保留以兼容旧设置，不再使用。
     pub update_route: UpdateRoute,
-    /// GitHub 代理前缀，例如 `https://gh-proxy.com/`。
+    /// 旧版下载线路的代理前缀，保留以兼容旧设置，不再使用。
     pub update_proxy: String,
     /// 新版本首次启动时展示其变更；关闭时改为只弹出"已更新"提示。
     pub whats_new: bool,
@@ -332,11 +352,13 @@ impl Default for Settings {
             kernel_sensors: false,
             sensor_setup_pending: false,
             ai_access: false,
-            update_check: true,
+            update_check: false,
             update_notify: true,
             update_channel: UpdateChannel::default(),
+            update_source: UpdateSource::default(),
+            update_url: String::new(),
             update_route: UpdateRoute::default(),
-            update_proxy: crate::config::PROXY_PRESETS[0].into(),
+            update_proxy: String::new(),
             whats_new: true,
             hardware_acceleration: true,
             graphics_adapter: GraphicsAdapter::default(),
@@ -1466,9 +1488,9 @@ mod tests {
                 "language": "system", "theme": "dark", "onboarding": 1,
                 "seenVersion": "0.5.0", "closeToTray": true, "minimizedInterval": 5000,
                 "trayInterval": 30000, "hotkey": "Ctrl+Alt+Escape", "hotkeyEnabled": true,
-                "rules": [], "history": true, "kernelSensors": false, "updateCheck": true,
+                "rules": [], "history": true, "kernelSensors": false, "updateCheck": false,
                 "updateChannel": "stable", "updateRoute": "auto",
-                "updateProxy": crate::config::PROXY_PRESETS[0], "whatsNew": true,
+                "updateProxy": "", "whatsNew": true,
             }))
             .unwrap(),
         )

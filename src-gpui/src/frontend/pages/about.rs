@@ -273,6 +273,21 @@ impl Desktop {
                     .text_size(theme::font(13.))
                     .child(label("settings.about.tagline")),
             )
+            .when(
+                self.held
+                    .updates
+                    .get()
+                    .is_some_and(|status| status.state == UpdatePhase::Disabled),
+                |d| {
+                    d.child(
+                        div()
+                            .mt(px(4.))
+                            .text_size(theme::font(12.5))
+                            .text_color(p.muted)
+                            .child(label("updater.manualDownload")),
+                    )
+                },
+            )
             .child(line(label(if self.held.info.elevated {
                 "settings.about.admin"
             } else if connected {

@@ -125,13 +125,26 @@ impl Options {
                 .and_then(|i| args.get(i + 1))
                 .cloned()
         };
+        // 测试与夹具控制只在开发构建中启用；发布程序忽略这些参数，
+        // 不让 --test/--fixture/--control-stdin 打开测试控制通道。
+        #[cfg(debug_assertions)]
         let fixture = value("--fixture").map(PathBuf::from);
+        #[cfg(not(debug_assertions))]
+        let fixture: Option<PathBuf> = None;
+        #[cfg(debug_assertions)]
+        let test = args.iter().any(|s| s == "--test") || fixture.is_some();
+        #[cfg(not(debug_assertions))]
+        let test = false;
+        #[cfg(debug_assertions)]
+        let control_stdin = args.iter().any(|s| s == "--control-stdin");
+        #[cfg(not(debug_assertions))]
+        let control_stdin = false;
         let identifier = value("--identifier").unwrap_or_else(default_identifier);
         let window = &argus_app::config::manifest()["window"];
         Self {
             hidden: args.iter().any(|s| s == "--hidden"),
-            test: args.iter().any(|s| s == "--test") || fixture.is_some(),
-            control_stdin: args.iter().any(|s| s == "--control-stdin"),
+            test,
+            control_stdin,
             identifier,
             fixture,
             page: value("--page").unwrap_or_default(),
@@ -532,22 +545,10 @@ pub fn run() -> anyhow::Result<()> {
 
 /// Writes the settings changed on the interface thread and not yet saved
 /// (they are saved in the background), waiting for a save in progress.
-/// Every exit comes here: the quit handlers, the end of `run`, `exit_now`.
+/// Every exit comes here: the quit handlers and the end of `run`.
 pub(crate) fn flush_settings(host: &native_runtime::HostServices) {
     // A failure is logged where the file is written.
     let _ = host.settings().flush();
-}
-
-/// Leaves the process at once. `std::process::exit` skips the handlers of an
-/// ordinary quit, so what they write and stop is written and stopped here.
-pub(crate) fn exit_now(host: &Host) -> ! {
-    window_state::flush();
-    disk_reads::finish();
-    shutdown_all(host);
-    stop_network_session();
-    frontend::flush_preferences();
-    log::logger().flush();
-    std::process::exit(0)
 }
 
 pub fn shutdown_all(host: &native_runtime::HostServices) {
@@ -564,4 +565,15 @@ pub fn shutdown_all(host: &native_runtime::HostServices) {
     }
     shell::shutdown(host);
     instance::shutdown(host);
+}
+
+/// 立即退出应用：安装更新后重启前调用，先把窗口状态、磁盘读取、设置与日志落盘。
+pub(crate) fn exit_now(host: &native_runtime::Host) -> ! {
+    window_state::flush();
+    disk_reads::finish();
+    shutdown_all(host);
+    stop_network_session();
+    frontend::flush_preferences();
+    log::logger().flush();
+    std::process::exit(0)
 }

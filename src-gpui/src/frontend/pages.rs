@@ -727,22 +727,21 @@ impl Desktop {
                     return;
                 }
             }
-            "updateCheck" | "updateChannel" | "updateRoute" | "updateProxy" => {
+            "updateCheck" | "updateChannel" | "updateSource" | "updateUrl" => {
                 use crate::frontend::backend::settings_edit::{UpdateChange, update_settings};
-                // The update settings are saved together: those held as the
-                // command is sent, with the one named changed.
+                // 更新设置作为一组保存：发送时以当时保存的值加上这一项改动。
                 let change = match key {
                     "updateCheck" => Some(UpdateChange::Check(value.as_bool().unwrap_or(false))),
                     "updateChannel" => serde_json::from_value(value)
                         .ok()
                         .map(UpdateChange::Channel),
-                    "updateRoute" => serde_json::from_value(value).ok().map(UpdateChange::Route),
-                    // "updateProxy", the last of the four.
-                    _ => Some(UpdateChange::Proxy(
+                    "updateSource" => serde_json::from_value(value).ok().map(UpdateChange::Source),
+                    // "updateUrl"，最后一项。
+                    _ => Some(UpdateChange::Url(
                         value.as_str().unwrap_or_default().to_owned(),
                     )),
                 };
-                // A channel or a route that is none saves nothing.
+                // 无法识别的频道或更新源不保存。
                 if let Some(change) = change {
                     self.edit_settings(update_settings(change), window, cx);
                 }

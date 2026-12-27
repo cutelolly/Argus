@@ -7,6 +7,7 @@ import { readFile, readdir, glob } from "node:fs/promises";
 import { join, posix } from "node:path";
 import MarkdownIt from "markdown-it";
 import GithubSlugger from "github-slugger";
+import { parseFragment } from "parse5";
 import {
   assetsDir,
   contentDir,
@@ -393,6 +394,24 @@ function section(text, heading) {
   if (!match) throw Error("Missing Markdown section: " + heading);
   return match[1].replace(/^<a id="[^"]+"><\/a>\s*$/gm, "").trim();
 }
+// 构建期生成的 HTML 会直接交给 `dangerouslySetInnerHTML`。源文本只来自仓库内的
+// Markdown 与静态词典，markdown-it 已关闭原始 HTML 并过滤危险链接；这里再用 parse5
+// 兜底拒绝脚本类标签、事件处理属性与脚本协议链接，防止构建脚本或内容改动引入注入。
+export function assertSafeHtml(html, where) {
+  const forbidden = new Set(["script", "iframe", "object", "embed", "foreignobject"]);
+  const visit = (node) => {
+    if (forbidden.has((node.tagName ?? "").toLowerCase())) throw Error("Unsafe HTML in " + where);
+    for (const attr of node.attrs ?? []) {
+      if (/^on/i.test(attr.name) || /^(?:javascript|vbscript):/i.test(attr.value.trim())) {
+        throw Error("Unsafe HTML in " + where);
+      }
+    }
+    node.childNodes?.forEach(visit);
+  };
+  visit(parseFragment(html));
+  return html;
+}
+
 function render(text, rewrite) {
   const tokens = markdown.parse(text, {});
   for (const token of tokens)
@@ -400,7 +419,7 @@ function render(text, rewrite) {
       if (part.type === "link_open")
         part.attrSet("href", rewrite(part.attrGet("href")));
     }
-  return markdown.renderer.render(tokens, markdown.options, {});
+  return assertSafeHtml(markdown.renderer.render(tokens, markdown.options, {}), "markdown");
 }
 
 export function renderPrivacy(markdownText, heading) {
@@ -428,7 +447,7 @@ function inline(text, rewrite) {
   for (const token of tokens)
     for (const part of token.children ?? [])
       if (part.type === "link_open") part.attrSet("href", rewrite(part.attrGet("href")));
-  return markdown.renderer.render(tokens, markdown.options, {});
+  return assertSafeHtml(markdown.renderer.render(tokens, markdown.options, {}), "changelog");
 }
 export function releaseNotes(text, tag) {
   const rewrite = (href) =>
@@ -637,14 +656,20 @@ export async function prepareContent(release, { worktree = !process.env.ARGUS_DO
         requirements
           .match(/^[-*]\s+\*\*[^*]+\*\*\s*[:：]\s*(.+)$/m)?.[1]
           ?.trim() ?? "Windows x64 / ARM64",
-      requirements: render(requirements, (link) => {
-        const href = fromReadme(readmeFile, link);
-        const [target, fragment] = href.split("#");
-        return allRoutes[target]
-          ? allRoutes[target] + (fragment ? "#" + fragment : "")
-          : href;
-      }),
-      privacy: labelTables(lang === "zh" ? renderPrivacy(privacy, "简体中文") : en ? privacyEnglish : translateHtml(privacyEnglish, messages)),
+      requirements: assertSafeHtml(
+        render(requirements, (link) => {
+          const href = fromReadme(readmeFile, link);
+          const [target, fragment] = href.split("#");
+          return allRoutes[target]
+            ? allRoutes[target] + (fragment ? "#" + fragment : "")
+            : href;
+        }),
+        "requirements " + lang,
+      ),
+      privacy: assertSafeHtml(
+        labelTables(lang === "zh" ? renderPrivacy(privacy, "简体中文") : en ? privacyEnglish : translateHtml(privacyEnglish, messages)),
+        "privacy " + lang,
+      ),
     };
   }
   await putAsset("argus.svg", await readFile(join(root, "resources/logo.svg")));
@@ -691,12 +716,15 @@ export async function prepareContent(release, { worktree = !process.env.ARGUS_DO
   const sponsorsRoot = join(root, "sponsors");
   const sponsorEntries = JSON.parse(await readFile(join(sponsorsRoot, "sponsors.json"), "utf8"));
   const cleanSvg = (raw) =>
-    raw
-      .replace(/<\?xml[\s\S]*?\?>/gi, "")
-      .replace(/<svg\b[^>]*>/i, (tag) =>
-        tag.replace(/\s+(?:width|height|role|aria-label)=["'][^"']*["']/gi, ""),
-      )
-      .trim();
+    assertSafeHtml(
+      raw
+        .replace(/<\?xml[\s\S]*?\?>/gi, "")
+        .replace(/<svg\b[^>]*>/i, (tag) =>
+          tag.replace(/\s+(?:width|height|role|aria-label)=["'][^"']*["']/gi, ""),
+        )
+        .trim(),
+      "sponsor svg",
+    );
   const sponsorsData = await Promise.all(
     sponsorEntries.map(async (entry) => {
       const dir = join(sponsorsRoot, entry.id);

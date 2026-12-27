@@ -14,7 +14,6 @@ use std::{
         atomic::{AtomicI32, AtomicIsize, Ordering},
     },
 };
-pub use url::Url;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
 pub type Result<T> = anyhow::Result<T>;
@@ -200,6 +199,7 @@ pub enum HostEvent {
     /// The device tree changed (`WM_DEVICECHANGE`): a device arrived or was
     /// removed, or the nodes changed. The hardware page reads its list again.
     DevicesChanged,
+    #[cfg(debug_assertions)]
     TestControl(serde_json::Value),
 }
 
@@ -231,6 +231,7 @@ impl HostEvent {
             Self::HistoryNotSaved(_) => "argus-history-not-saved",
             Self::HistorySavingChanged => "argus-history-saving-changed",
             Self::DevicesChanged => "argus-devices-changed",
+            #[cfg(debug_assertions)]
             Self::TestControl(_) => "test-control",
         }
     }

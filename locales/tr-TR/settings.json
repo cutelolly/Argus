@@ -603,6 +603,18 @@
       "desc": "Pencere sistem tepsisinde gizliyken veya önde değilken yeni sürümleri bir Windows bildirimi duyurur. Yenilikleri görmek için tıklayın. Kapalıyken bildirimi yalnızca pencere gösterir.",
       "manual": "Güncellemelerin otomatik denetlenmesi kapalı: yeni sürümler yalnızca Güncellemeleri denetle'ye tıklandıktan sonra duyurulur.",
       "trayHidden": "Sistem tepsisi simgesi gizli: yeni sürümler pencere açıldığında duyurulur."
+    },
+    "source": {
+      "label": "Güncelleme kaynağı",
+      "desc": "Güncelleme bildiriminin okunacağı yeri seçer; özel bir adres kendi aynanızı veya proxy'nizi gösterebilir ve https kullanmalıdır.",
+      "auto": "Otomatik (GitHub, resmî ayna)",
+      "github": "Yalnızca GitHub",
+      "mirror": "Yalnızca resmî ayna",
+      "custom": "Özel adres"
+    },
+    "address": {
+      "label": "Özel güncelleme adresi",
+      "desc": "Güncelleme bildiriminin https adresi (örneğin https://example.com/latest-v2.json) veya bildirim dosyalarını sunan bir temel adres; yalnızca güncelleme kaynağı özel adres olduğunda kullanılır."
     }
   },
   "about": {

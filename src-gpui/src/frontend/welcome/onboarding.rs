@@ -2,11 +2,7 @@
 use super::super::*;
 use super::configuration;
 use crate::hotkey::HotkeyError;
-use crate::settings::{
-    DesktopMonitorPatch, TaskbarMonitorPatch, Theme, TrayIcon, TrayPatch, UpdateChannel,
-    UpdateRoute,
-};
-use crate::updater::UpdatePhase;
+use crate::settings::{DesktopMonitorPatch, TaskbarMonitorPatch, Theme, TrayIcon, TrayPatch};
 use argus_service::ServiceState;
 use argus_service::taskmgr::TaskmgrState;
 use gpui_kit::component::dialog::Dialog;
@@ -710,108 +706,10 @@ impl Desktop {
                     .child(self.onboarding_note(label("onboarding.components.more"), false));
             }
             "update" => {
-                let channel = settings.update_channel;
-                let routes = [UpdateRoute::Auto, UpdateRoute::Direct, UpdateRoute::Proxy];
-                let route = settings.update_route;
-                let disabled = self
-                    .held
-                    .updates
-                    .get()
-                    .filter(|status| status.state == UpdatePhase::Disabled);
+                // 默认不自动更新：提示可在设置中选择更新源与地址，或自行在 github.com 下载安装。
                 body = body
                     .child(self.onboarding_heading("UpdateIcon", "update"))
-                    .child(self.onboarding_row(
-                        label("settings.update.auto.title"),
-                        Some(label("onboarding.update.checkHint")),
-                        self.toggle(
-                            "onboarding-check",
-                            label("settings.update.auto.title"),
-                            settings.update_check,
-                            false,
-                            |this, on, window, cx| {
-                                this.preference("updateCheck", json!(on), window, cx)
-                            },
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .child(self.onboarding_row(
-                        label("settings.update.notify.title"),
-                        Some(label("onboarding.update.notifyHint")),
-                        self.setting_toggle(
-                            "onboarding-updateNotify",
-                            "settings.update.notify.title",
-                            settings.update_notify,
-                            |enabled| crate::app_command::AppCommand::SetUpdateNotify { enabled },
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .child(
-                        self.onboarding_row(
-                            label("settings.update.channel.label"),
-                            (channel == UpdateChannel::Beta)
-                                .then(|| label("onboarding.update.betaHint")),
-                            self.segments(
-                                "onboarding-channel",
-                                [UpdateChannel::Stable, UpdateChannel::Beta]
-                                    .into_iter()
-                                    .map(|value| {
-                                        (
-                                            label(match value {
-                                                UpdateChannel::Stable => {
-                                                    "settings.update.channel.stable"
-                                                }
-                                                UpdateChannel::Beta => {
-                                                    "settings.update.channel.beta"
-                                                }
-                                            }),
-                                            None,
-                                            FrontendAction::Preference(
-                                                "updateChannel".into(),
-                                                json!(value),
-                                            ),
-                                            channel == value,
-                                        )
-                                    })
-                                    .collect(),
-                                cx,
-                            ),
-                        ),
-                    )
-                    .child(self.onboarding_row(
-                        label("settings.update.route.label"),
-                        None,
-                        self.select(
-                            "onboarding-route",
-                            label("settings.update.route.label"),
-                            vec![
-                                label("onboarding.update.routeAuto"),
-                                label("settings.update.route.direct"),
-                                label("settings.update.route.proxy"),
-                            ],
-                            routes.iter().position(|r| *r == route),
-                            false,
-                            move |this, index, window, cx| {
-                                this.preference("updateRoute", json!(routes[index]), window, cx)
-                            },
-                            cx,
-                        ),
-                    ))
-                    .when(route != UpdateRoute::Direct, |d| {
-                        d.child(self.onboarding_note(label("settings.update.route.desc"), false))
-                    })
-                    .when_some(disabled, |d, status| {
-                        d.child(
-                            self.onboarding_note(
-                                status
-                                    .error
-                                    .clone()
-                                    .unwrap_or_else(|| label("onboarding.update.unavailable")),
-                                false,
-                            ),
-                        )
-                    });
+                    .child(self.onboarding_note(label("updater.manualDownload"), false));
             }
             "administrator" => {
                 body = body

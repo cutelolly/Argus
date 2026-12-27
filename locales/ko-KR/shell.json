@@ -38,6 +38,7 @@
   },
   "pause": "새로 고침 일시 중지",
   "resume": "새로 고침 재개",
+  "openUrlUnsupported": "https:// 링크만 열 수 있습니다.",
   "window": {
     "onTop": "항상 위에 표시",
     "onTopOff": "항상 위에 표시 해제"

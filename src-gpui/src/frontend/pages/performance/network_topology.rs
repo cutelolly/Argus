@@ -65,6 +65,27 @@ fn firewall_product_name(product: &argus_core::firewall_center::FirewallProduct)
     label(key)
 }
 
+/// 防火墙中心的“打开”只允许启动带有效数字签名、且不是重解析点的本地文件：
+/// 检测结果可能来自用户可写目录或 HKCU 卸载项，不能直接交给 shell 启动。
+fn trusted_firewall_exe(path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use std::sync::LazyLock;
+    static SIGNATURES: LazyLock<std::sync::Arc<argus_core::SignatureStore>> =
+        LazyLock::new(|| argus_core::SignatureStore::new(None));
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let path = std::path::Path::new(path);
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return false;
+    }
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    SIGNATURES.check(text).state.verified()
+}
+
 impl Desktop {
     pub(super) fn network_view_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let topology = self.perf.network_topology;
@@ -1965,6 +1986,15 @@ impl Desktop {
     /// Starts the located firewall GUI through the standard-token task path,
     /// so an elevated Argus still launches it as the ordinary user.
     fn launch_firewall_exe(&mut self, exe: String, cx: &mut Context<Self>) {
+        if !trusted_firewall_exe(&exe) {
+            argus_core::diagnostics::warn(
+                "firewall launch rejected",
+                "reason=untrusted executable",
+            );
+            self.perf.firewall_center.error = Some(tr!("processes.marks.invalid"));
+            cx.notify();
+            return;
+        }
         let command = argus_app::tasks::quote(&exe);
         if let Err(error) = argus_app::tasks::launch(0, command, false) {
             let message = argus_core::os_message::io_error(&std::io::Error::from_raw_os_error(

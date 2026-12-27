@@ -38,6 +38,7 @@ semver = "1"
 sha2 = "0.11.1"
 url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# 保留的更新传输代码（`update_transport.rs`）使用，当前无调用方。
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "system-proxy"] }
 futures-util = "0.3"
 time = { version = "0.3", features = ["parsing", "local-offset"] }

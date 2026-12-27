@@ -38,6 +38,7 @@
   },
   "pause": "暂停刷新",
   "resume": "继续刷新",
+  "openUrlUnsupported": "只能打开 https:// 链接。",
   "window": {
     "onTop": "置顶显示",
     "onTopOff": "取消置顶显示"

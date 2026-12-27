@@ -1,41 +1,40 @@
-//! Updates: the state of the offered release and what can be done with it,
-//! the check schedule, channel, route and proxy, and the version and kind of
-//! this build, which the About page and the tray show as well.
+//! 更新页：展示可更新版本及操作、自动检查开关、通知、更新源与自定义地址、
+//! 更新日志设置，以及当前版本与构建类型（关于页与托盘也会显示）。
 use super::super::section_rail::SectionCard;
 use super::*;
-use crate::frontend::backend::settings_edit::{UpdateChange, typed_proxy, update_settings};
+use crate::frontend::backend::settings_edit::{UpdateChange, typed_update_url, update_settings};
 use crate::frontend::widgets::{ButtonExt, Tone};
-use crate::settings::{UpdateChannel, UpdateRoute};
+use crate::settings::{UpdateChannel, UpdateSource};
 use crate::updater::UpdatePhase;
 
-/// The channels on offer, each with the text that names it.
+/// 可选的更新频道及其文案键。
 const CHANNELS: [(UpdateChannel, &str); 2] = [
     (UpdateChannel::Stable, "settings.update.channel.stable"),
     (UpdateChannel::Beta, "settings.update.channel.beta"),
 ];
 
-/// The routes on offer, each with the text that names it.
-const ROUTES: [(UpdateRoute, &str); 3] = [
-    (UpdateRoute::Auto, "settings.update.route.auto"),
-    (UpdateRoute::Direct, "settings.update.route.direct"),
-    (UpdateRoute::Proxy, "settings.update.route.proxy"),
+/// 可选的更新源及其文案键。
+const SOURCES: [(UpdateSource, &str); 4] = [
+    (UpdateSource::Auto, "settings.update.source.auto"),
+    (UpdateSource::GitHub, "settings.update.source.github"),
+    (UpdateSource::Mirror, "settings.update.source.mirror"),
+    (UpdateSource::Custom, "settings.update.source.custom"),
 ];
 
 impl Desktop {
-    // ---- Updates ----------------------------------------------------------------
+    // ---- 更新 ----------------------------------------------------------------
 
-    /// Saves the update settings with `change` made to them.
+    /// 按 `change` 修改并保存更新设置。
     fn save_update(&mut self, change: UpdateChange, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_settings(update_settings(change), window, cx);
     }
 
-    fn save_proxy_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.overlay.inputs.get("proxyDraft").cloned() else {
+    /// 保存输入框里的自定义更新地址。
+    fn save_update_url_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.overlay.inputs.get("updateUrlDraft").cloned() else {
             return;
         };
-        // Whether it is the proxy saved is told as it is sent, after the
-        // settings changes waiting before it.
-        if let Some(edit) = typed_proxy(&input.read(cx).value()) {
+        if let Some(edit) = typed_update_url(&input.read(cx).value()) {
             self.edit_settings(edit, window, cx);
         }
     }
@@ -48,7 +47,7 @@ impl Desktop {
     ) {
         let status = self.held.updates.get();
         let state = status.map(|status| status.state);
-        // Empty while no release is offered.
+        // 没有可提供的版本时为空。
         let version = status
             .and_then(|status| status.version.as_deref())
             .unwrap_or_default();
@@ -57,7 +56,7 @@ impl Desktop {
             Some(UpdatePhase::Checking | UpdatePhase::Downloading | UpdatePhase::Installing)
         );
         let installing = self.overlay.busy.contains("install");
-        // The installer's size once it is known.
+        // 安装程序大小（已知时）。
         let total = status
             .and_then(|status| status.total)
             .filter(|total| *total > 0)
@@ -137,7 +136,28 @@ impl Desktop {
             )
         );
         let mut controls = vec![];
-        // What the offered release brings opens in the update dialog.
+        // 开发构建停用更新：只提供前往 GitHub 手动下载安装的入口。
+        if state == Some(UpdatePhase::Disabled) {
+            controls.push(
+                self.btn(
+                    "update-github",
+                    label("shell.portable.github"),
+                    Some("ExternalIcon"),
+                    Tone::Accent,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.request(
+                        crate::app_command::AppCommand::OpenLatestRelease,
+                        None,
+                        crate::app_command::RequestMeta::default(),
+                        window,
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            );
+        }
+        // 可提供版本时，其说明在更新对话框里打开。
         if offered && !version.is_empty() {
             controls.push(
                 self.btn(
@@ -244,7 +264,8 @@ impl Desktop {
             ),
             [title, current, detail, label("settings.update.check")],
         ));
-        if !self.held.settings.unread {
+        // 开发构建停用更新检查与安装，不显示这些设置。
+        if !self.held.settings.unread && state != Some(UpdatePhase::Disabled) {
             self.update_preferences(cards, window, cx);
         }
         let star = self.toggle(
@@ -265,8 +286,8 @@ impl Desktop {
         ));
     }
 
-    /// The update preferences come from settings.json. The star reminder
-    /// above is independent and is kept in preferences.json.
+    /// 更新偏好来自 settings.json：自动检查默认关闭、通知、更新日志、频道、
+    /// 更新源与自定义更新地址。
     fn update_preferences(
         &mut self,
         cards: &mut Vec<SectionCard>,
@@ -297,10 +318,8 @@ impl Desktop {
             window,
             cx,
         );
-        // The notification comes from the tray icon: while it is hidden the
-        // window says it instead (`announce_update`). Without the automatic
-        // check, only a click on Check for updates finds a release to tell.
-        // The switch keeps its value either way.
+        // 通知来自托盘图标：图标隐藏时改为在窗口内提示；未开启自动检查时，
+        // 只有手动点击“检查更新”才会发现可提示的版本。开关值保持不变。
         let tray_hidden = !self.held.settings.tray_visible;
         let manual = !self.held.settings.update_check;
         let notify = self.superseded("setting-updateNotify", notify, tray_hidden || manual);
@@ -380,135 +399,76 @@ impl Desktop {
             "settings.update.channel.desc",
             vec![channel_select],
         ));
-        let route = self.held.settings.update_route;
-        let route_select = self.select(
-            "update-route",
-            label("settings.update.route.label"),
-            ROUTES.iter().map(|(_, key)| label(key)).collect(),
-            ROUTES.iter().position(|(known, _)| *known == route),
+        let source = self.held.settings.update_source;
+        let source_select = self.select(
+            "update-source",
+            label("settings.update.source.label"),
+            SOURCES.iter().map(|(_, key)| label(key)).collect(),
+            SOURCES.iter().position(|(known, _)| *known == source),
             false,
             |this, index, window, cx| {
-                this.save_update(UpdateChange::Route(ROUTES[index].0), window, cx)
+                this.save_update(UpdateChange::Source(SOURCES[index].0), window, cx)
             },
             cx,
         );
         cards.push(self.setting_text(
-            "updateRoute",
+            "updateSource",
             "GlobeIcon",
-            "settings.update.route.label",
-            "settings.update.route.desc",
-            vec![route_select],
+            "settings.update.source.label",
+            "settings.update.source.desc",
+            vec![source_select],
         ));
-        if route != UpdateRoute::Direct {
-            let proxy = self.held.settings.update_proxy.clone();
-            let presets = crate::updater::PROXY_PRESETS;
-            let custom = self.overlay.proxy_draft.is_some() || !presets.contains(&proxy.as_str());
-            let mut options = presets
-                .iter()
-                .map(|preset| {
-                    url::Url::parse(preset)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        .unwrap_or_else(|| (*preset).to_owned())
-                })
-                .collect::<Vec<_>>();
-            options.push(label("settings.update.proxy.custom"));
-            let selected = if custom {
-                presets.len()
-            } else {
-                presets.iter().position(|p| *p == proxy).unwrap_or(0)
-            };
-            let proxy_select = self.select(
-                "update-proxy",
-                label("settings.update.proxy.label"),
-                options,
-                Some(selected),
-                false,
-                move |this, index, window, cx| {
-                    if index >= presets.len() {
-                        let current = this.held.settings.update_proxy.clone();
-                        let draft = if presets.contains(&current.as_str()) {
-                            "https://".to_owned()
-                        } else {
-                            current
-                        };
-                        this.overlay.inputs.remove("proxyDraft");
-                        this.overlay.proxy_draft = Some(draft);
-                    } else {
-                        this.overlay.proxy_draft = None;
-                        this.overlay.inputs.remove("proxyDraft");
-                        this.save_update(
-                            UpdateChange::Proxy(presets[index].to_owned()),
-                            window,
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                },
+        if source == UpdateSource::Custom {
+            let url = self.held.settings.update_url.clone();
+            let initial = self.overlay.update_url_draft.clone().unwrap_or_else(|| {
+                if url.is_empty() {
+                    "https://".to_owned()
+                } else {
+                    url.clone()
+                }
+            });
+            let input = self.inline_input(
+                "updateUrlDraft",
+                &initial,
+                |this, window, cx| this.save_update_url_draft(window, cx),
+                window,
                 cx,
             );
-            cards.push(self.setting_text(
-                "updateProxy",
-                "TransferIcon",
-                "settings.update.proxy.label",
-                if route == UpdateRoute::Auto {
-                    "settings.update.proxy.fallback"
-                } else {
-                    "settings.update.proxy.only"
-                },
-                vec![proxy_select],
-            ));
-            if custom {
-                let initial = self
-                    .overlay
-                    .proxy_draft
-                    .clone()
-                    .unwrap_or_else(|| proxy.clone());
-                let input = self.inline_input(
-                    "proxyDraft",
-                    &initial,
-                    |this, window, cx| this.save_proxy_draft(window, cx),
+            let draft = input.read(cx).value().trim().to_owned();
+            // 设置变更在途时，已保存的地址可能先变化：等发送时再判断是否相同。
+            let unchanged = draft == url && !self.awaits(&Answer::Settings);
+            let form = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().w(px(260.)).child(self.text_field(
+                    &input,
+                    widgets::input(&input),
+                    label("settings.update.address.label").into(),
+                    true,
                     window,
                     cx,
-                );
-                let draft = input.read(cx).value().trim().to_owned();
-                // While a settings change is on its way, the proxy saved may
-                // change before this one is sent: it is told then whether
-                // the draft saves anything.
-                let unchanged = draft == proxy && !self.awaits(&Answer::Settings);
-                let form = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(220.)).child(self.text_field(
-                        &input,
-                        widgets::input(&input),
-                        label("settings.update.custom.label").into(),
-                        true,
-                        window,
-                        cx,
-                    )))
-                    .child(
-                        self.btn(
-                            "proxy-save",
-                            label("settings.update.custom.save"),
-                            None,
-                            Tone::Plain,
-                        )
-                        .inert(draft.is_empty() || unchanged)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_proxy_draft(window, cx)),
-                        ),
+                )))
+                .child(
+                    self.btn(
+                        "update-url-save",
+                        label("settings.update.custom.save"),
+                        None,
+                        Tone::Plain,
                     )
-                    .into_any_element();
-                cards.push(self.setting_text(
-                    "customProxy",
-                    "GlobeIcon",
-                    "settings.update.custom.title",
-                    "settings.update.custom.desc",
-                    vec![form],
-                ));
-            }
+                    .inert(draft.is_empty() || unchanged)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.save_update_url_draft(window, cx)),
+                    ),
+                )
+                .into_any_element();
+            cards.push(self.setting_text(
+                "customUpdateUrl",
+                "GlobeIcon",
+                "settings.update.address.label",
+                "settings.update.address.desc",
+                vec![form],
+            ));
         }
     }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { pageMarkdown } from "../../website/scripts/markdown.mjs";
+import { assertSafeHtml, releaseNotes } from "../../website/scripts/content.mjs";
 
 const require = createRequire(new URL("../../website/package.json", import.meta.url));
 const MarkdownIt = require("markdown-it");
@@ -36,4 +37,23 @@ test("code punctuation stays literal in a cell and regular paragraphs keep Markd
   assert.ok(html.includes(`<td>${source}</td>`));
   assert.ok(html.includes(`<p>${source}</p>`));
   assert.ok(markdown.includes("`` a\\|**b** & `c` <d> ``"));
+});
+
+test("release notes escape raw HTML and drop script links before reaching the page", () => {
+  const notes = releaseNotes(
+    "## [1.2.3] - 2026-01-01\n\nIntro <script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://example.com).\n\n### Features\n\n- **Item**: <img src=x onerror=alert(1)> and [link](https://example.com).\n",
+    "v1.2.3",
+  );
+  const html = [notes[0].introHtml, ...notes[0].groups.flatMap((group) => group.items.map((item) => item.html))].join("");
+  assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(!/href="javascript:/i.test(html));
+  assert.ok(html.includes('href="https://example.com"'));
+  assert.equal(assertSafeHtml(html, "test"), html);
+  assert.throws(() => assertSafeHtml('<img src=x onerror="alert(1)">', "test"), /Unsafe HTML/);
+  assert.throws(() => assertSafeHtml('<a href="javascript:alert(1)">x</a>', "test"), /Unsafe HTML/);
+  assert.throws(() => assertSafeHtml("<script>alert(1)</script>", "test"), /Unsafe HTML/);
+  assert.throws(() => assertSafeHtml("<svg><script>alert(1)</script></svg>", "test"), /Unsafe HTML/);
+  assert.throws(() => assertSafeHtml('<svg onload="alert(1)"></svg>', "test"), /Unsafe HTML/);
+  assert.throws(() => assertSafeHtml("<svg><foreignObject><p>x</p></foreignObject></svg>", "test"), /Unsafe HTML/);
+  assert.equal(assertSafeHtml('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1"/></svg>', "test").startsWith("<svg"), true);
 });

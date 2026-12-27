@@ -183,12 +183,24 @@ impl Desktop {
                 self.overlay.busy.remove("install");
             }
             "set_update_settings" => {
-                if let AppReply::Settings(view) = reply {
-                    let proxy = view.settings.update_proxy.as_str();
-                    if crate::updater::PROXY_PRESETS.contains(&proxy) {
-                        self.overlay.proxy_draft = None;
-                        self.overlay.inputs.remove("proxyDraft");
-                    }
+                // 只有本次确实保存了输入框里的地址时才清理草稿，
+                // 避免保存其他更新设置时丢掉用户尚未保存的输入。
+                let saved = match reply {
+                    AppReply::Settings(view) => Some(view.settings.update_url.as_str()),
+                    _ => None,
+                };
+                let typed = self
+                    .overlay
+                    .inputs
+                    .get("updateUrlDraft")
+                    .map(|input| input.read(cx).value().trim().to_owned());
+                if let (Some(saved), Some(typed)) = (saved, typed)
+                    && !typed.is_empty()
+                    && typed.trim_end_matches('/') == saved
+                {
+                    self.overlay.update_url_draft = None;
+                    self.overlay.inputs.remove("updateUrlDraft");
+                    self.overlay.inputs.remove("proxyDraft");
                 }
             }
             "export_config" => {
@@ -430,7 +442,11 @@ impl Desktop {
                 self.rules_refused(wrapped("settings.rules.error"), cx);
                 self.notify_toast(ToastKind::Error, wrapped("settings.rules.error"));
             }
-            "set_update_settings" | "set_whats_new" | "set_update_notify" => {
+            "set_update_settings" => {
+                // 自定义地址无效时直接说明原因，例如必须使用 https。
+                self.notify_toast(ToastKind::Error, message.to_owned())
+            }
+            "set_whats_new" | "set_update_notify" => {
                 self.notify_toast(ToastKind::Error, wrapped("settings.update.error"))
             }
             "set_hardware_acceleration" => self.notify_toast(

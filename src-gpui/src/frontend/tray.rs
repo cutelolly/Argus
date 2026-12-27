@@ -21,7 +21,9 @@ mod adjust;
 mod detail;
 mod monitor;
 
-pub(in crate::frontend) use adjust::{AdjustAsk, inspect_adjusted};
+#[cfg(debug_assertions)]
+pub(in crate::frontend) use adjust::AdjustAsk;
+pub(in crate::frontend) use adjust::inspect_adjusted;
 
 use super::monitors::{TaskbarPanel, TaskbarRow};
 use super::pages::components::TaskbarChoice;

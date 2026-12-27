@@ -619,5 +619,12 @@
   "Arranges labels in two rows or one on a horizontal taskbar; a low taskbar always uses one.": "水平工作列上標籤樣式排成兩列或一列；工作列較矮時固定為一列。",
   "Opacity of the monitor's text and tiles. Its window draws no background, so the taskbar always shows through.": "工作列監控文字與卡片的不透明度；視窗不繪製底板，工作列底色始終透出。",
   "Component settings…": "元件設定…",
-  "Clicks and drags go to the window underneath. Once on, it can be turned off only on this page.": "按一下和拖曳會作用於下方的視窗。開啟後僅可在此頁面關閉。"
+  "Clicks and drags go to the window underneath. Once on, it can be turned off only on this page.": "按一下和拖曳會作用於下方的視窗。開啟後僅可在此頁面關閉。",
+  "Disabled: this version does not check for updates, download installers, or contact any update address (including GitHub Releases, official mirrors, and acceleration proxies). To get a new version, download and install it manually from github.com in your browser.": "已停用：此版本不檢查更新、不下載安裝程式，也不連線至任何更新位址（包括 GitHub Releases、官方鏡像與加速 Proxy）。需要新版本時，請在瀏覽器中自行開啟 github.com 下載並安裝。",
+  "No settings needed; update options saved by older versions are kept but no longer take effect.": "無需設定；舊版儲存的更新選項會保留，但不再生效。",
+  "GitHub PawnIO installer downloads, star and fork counts on the website, and issue reports: {link0}.": "GitHub 的 PawnIO 安裝程式下載、官網的星標與分支複製數讀取及問題回報：{link0}。",
+  "Update proxies ({code0}, {code1}, {code2}, and others) are no longer used; see each operator's website for its privacy rules (for example, the {link0}).": "更新 Proxy（{code0}、{code1}、{code2} 等）已不再使用；其隱私權規則見各營運方網站（例如{link0}）。",
+  "No automatic updates by default. Only when the user clicks \"Check for updates\" or enables automatic checks does Argus read the manifest and download the installer from the selected source (GitHub Releases and the official mirrors {code0} and {code1} in automatic mode, or a custom https address entered by the user). Services receiving requests can see the IP address, request time, file URL, and Argus version.": "預設不自動更新。只有在使用者手動點擊「檢查更新」或開啟自動檢查更新後，才會從所選更新來源（自動模式為 GitHub Releases 與官方鏡像 {code0}、{code1}，或使用者填寫的自訂 https 位址）讀取清單並下載安裝包；接收請求的服務可獲知 IP 位址、請求時間、檔案位址和 Argus 版本。",
+  "Automatic checks are off by default and can be disabled or set to GitHub only, official mirror only, or a custom update address; development builds disable updates.": "自動檢查預設關閉，可在設定中關閉或改為僅 GitHub、僅官方鏡像或自訂更新位址；開發建置停用更新。",
+  "The built-in update proxy presets ({code0}, {code1}, {code2}, and others) have been removed; if a user enters a proxy or self-hosted mirror as a custom update address, see that operator's website for its privacy rules (for example, the {link0}).": "內建的更新 Proxy 預設（{code0}、{code1}、{code2} 等）已移除；若使用者在自訂更新位址中填寫 Proxy 或自架鏡像，其隱私權規則見各營運方網站（例如{link0}）。"
 }

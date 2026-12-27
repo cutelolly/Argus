@@ -218,6 +218,8 @@ pub(crate) fn double_click_distance() -> (i32, i32) {
     }
 }
 pub(crate) const KERNEL_SENSORS_SUPPORTED: bool = argus_service::driver::SUPPORTED;
+
+/// 安装包与更新清单中使用的架构名称。
 pub(crate) const INSTALLER_ARCH: &str = if cfg!(target_arch = "aarch64") {
     "arm64"
 } else {
