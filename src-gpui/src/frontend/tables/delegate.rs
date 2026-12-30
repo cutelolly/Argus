@@ -203,7 +203,9 @@ impl NativeTable {
                     key: field.key,
                     label: field.label.clone(),
                     text: display_cell(row, field, self.bits),
-                    overhang: (edge - lane_right).clamp(0., width),
+                    // 不设上限：竖列卡片的滑入进度在渲染处按列宽的数倍窗口映射，
+                    // 快速横滑时也能看到完整的显隐过程，而不是一帧跳完。
+                    overhang: (edge - lane_right).max(0.),
                     width,
                 });
             }

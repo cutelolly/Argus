@@ -117,6 +117,9 @@ const TIPS_DISMISSED: &str = "overviewTipsDismissed";
 const KEY_WIDTH: f32 = 20.;
 const KEY_HEIGHT: f32 = 18.;
 const KEY_MARGIN: f32 = 2.;
+/// 折叠竖列卡片的进入窗口：以列宽为单位，卡片从右侧滑入并淡入的滚动位移跨度。
+/// 取值越大，快速横滑时显隐过程拉得越开、越完整；过大会让慢速滚动显得滞后。
+const RAIL_ENTER_WINDOW: f32 = 2.0;
 const KEY_GLYPH: f32 = 12.;
 const KEY_BASELINE: f32 = 15.;
 const KEY_DROP: f32 = 4.;
@@ -1537,8 +1540,8 @@ impl Desktop {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
-    /// 折叠竖列右上角的展开按钮：与展开态标题栏右上角的折叠按钮同为无边框的箭头图标按钮，
-    /// 大小一致、位置相同（右缘距面板右侧 26px、顶部 18px），来回切换时箭头原地翻转。
+    /// 折叠竖列顶部的展开按钮：与下方「本机配置」标题同中心线水平居中，
+    /// 大小与展开态标题栏的折叠箭头一致，来回切换时箭头原地翻转。
     fn rail_expand_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let expand = self.details_icon_button(
             "overview-expand",
@@ -1553,8 +1556,7 @@ impl Desktop {
             .h(px(24.))
             .flex_shrink_0()
             .flex()
-            .justify_end()
-            .pr(px(20.))
+            .justify_center()
             .child(expand)
             .into_any_element()
     }
@@ -1753,13 +1755,16 @@ impl Desktop {
         for card in &cards {
             let color = rail_card_color(p, card.key);
             let label_color = mix(color, p.ink, 0.6);
+            // 进入窗口取列宽的数倍：卡片滑入进度按这段滚动位移逐步展开，
+            // 快速横滑时位移也要越过整个窗口才完成显隐，慢速时实时跟随位移，
+            // 两种速度下都能看到从半隐到全显的完整过程，而不是一帧跳完。
             let progress = if card.width > 0. {
-                (card.overhang / card.width).clamp(0., 1.)
+                (card.overhang / (card.width * RAIL_ENTER_WINDOW)).clamp(0., 1.)
             } else {
                 1.
             };
-            // 缓出：列刚越过可见区右缘时从右侧滑入，完全被遮盖后停在竖列里。
-            let enter = 1. - (1. - progress) * (1. - progress);
+            // ease_move：起步快、收尾缓，与界面其它位移动效一致。
+            let enter = theme::ease_move(progress);
             let text = card.text.trim();
             let text = if text.is_empty() { "—" } else { text };
             list = list.child(
@@ -1869,9 +1874,12 @@ impl Desktop {
         } else {
             "details.overview.show"
         });
+        // 右侧留 4px 外边距，使折叠箭头（组内最后一个）中心距面板右缘 42px，
+        // 与折叠竖列中居中的展开箭头中心到右缘的距离一致，来回切换时箭头原地翻转。
         let controls = div()
             .flex()
             .gap(px(2.))
+            .mr(px(4.))
             .child(
                 self.details_icon_button(
                     "overview-copy",
