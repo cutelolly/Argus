@@ -14,7 +14,7 @@
 //! 旧的 v1 存储没有完整性块。读取时予以接受，并在下次保存时升级为带签名的
 //! v2 块，因此已有用户数据绝不会被拒绝。
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -61,6 +61,30 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     hex(hasher.finalize().as_slice())
 }
 
+/// 增量 SHA-256 计算器。用于在读取时按段哈希磁盘字节，避免为了去掉
+/// `hash`/`integrity` 字段而复制一整份正文。
+pub struct StreamHasher(Sha256);
+
+impl StreamHasher {
+    pub fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish_hex(self) -> String {
+        hex(self.0.finalize().as_slice())
+    }
+}
+
+impl Default for StreamHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -89,57 +113,61 @@ fn signed_message(hash: &str, prev_hash: &str, nonce: &str) -> Vec<u8> {
 /// 存放于任务文件同目录。DPAPI 把它绑定到当前 Windows 用户。在非 Windows
 /// 目标上（测试），回退到内存密钥，使逻辑仍可测试。
 pub fn signing_key(key_path: &Path) -> io::Result<SigningKey> {
-    load_or_create_key(key_path)
+    if let Some(key) = read_signing_key(key_path)? {
+        return Ok(key);
+    }
+    create_signing_key(key_path)
+}
+
+/// 封存密钥文件的最大字节数：密钥只有 32 字节，封存后远小于该上限，
+/// 拒绝异常大的文件避免恶意替换密钥文件时分配过多内存。
+const MAX_SEALED_KEY_BYTES: usize = 4096;
+
+/// 只读取已有的签名密钥，不存在时返回 `None` 而不创建。用于加载时比对
+/// 公钥指纹，避免加载旧文件时产生副作用。
+pub fn read_signing_key(key_path: &Path) -> io::Result<Option<SigningKey>> {
+    #[cfg(windows)]
+    {
+        if !key_path.exists() {
+            return Ok(None);
+        }
+        unseal_key(key_path).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key_path;
+        // 测试 / 非 Windows：确定性的内存密钥，使签名逻辑在没有 DPAPI 时仍可测试。
+        Ok(Some(SigningKey::from_bytes(&[7u8; 32])))
+    }
+}
+
+/// 公钥的十六进制形式；与签名块中记录的 `public_key` 可直接比较。
+pub fn public_key_hex(key: &SigningKey) -> String {
+    hex(&key.verifying_key().to_bytes())
 }
 
 #[cfg(windows)]
-fn load_or_create_key(key_path: &Path) -> io::Result<SigningKey> {
+fn unseal_key(key_path: &Path) -> io::Result<SigningKey> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
     };
-
-    fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
-        CRYPT_INTEGER_BLOB {
-            cbData: data.len() as u32,
-            pbData: data.as_ptr() as *mut u8,
-        }
+    let sealed = std::fs::read(key_path)?;
+    if sealed.is_empty() || sealed.len() > MAX_SEALED_KEY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sealed key file has an invalid size",
+        ));
     }
-
-    if key_path.exists() {
-        let sealed = std::fs::read(key_path)?;
-        let input = blob(&sealed);
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // SAFETY：input 指向我们自有的缓冲区；输出字节在函数返回前被复制进
-        // 一个自有的 Vec。
-        unsafe {
-            CryptUnprotectData(
-                &input,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-        .map_err(|e| io::Error::other(format!("DPAPI unwrap failed: {e}")))?;
-        let bytes =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-        if bytes.len() != 32 {
-            return Err(io::Error::other("unsealed key is not 32 bytes"));
-        }
-        let mut secret = [0u8; 32];
-        secret.copy_from_slice(&bytes);
-        return Ok(SigningKey::from_bytes(&secret));
-    }
-
-    // 首次运行：生成密钥、按当前用户封存、把 blob 落盘。
-    let key = SigningKey::generate(&mut OsRng);
-    let secret = key.to_bytes();
-    let input = blob(&secret);
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: sealed.len() as u32,
+        pbData: sealed.as_ptr() as *mut u8,
+    };
     let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY：input 指向我们自有的缓冲区；输出字节在函数返回前被复制进
+    // 一个自有的 Vec，随后用 LocalFree 释放 DPAPI 分配的内存。
     unsafe {
-        CryptProtectData(
+        CryptUnprotectData(
             &input,
             None,
             None,
@@ -149,36 +177,105 @@ fn load_or_create_key(key_path: &Path) -> io::Result<SigningKey> {
             &mut output,
         )
     }
-    .map_err(|e| io::Error::other(format!("DPAPI seal failed: {e}")))?;
-    let sealed =
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    .map_err(|e| io::Error::other(format!("DPAPI unwrap failed: {e}")))?;
+    if output.pbData.is_null() || output.cbData == 0 {
+        return Err(io::Error::other("DPAPI returned an empty key"));
+    }
+    let mut bytes = unsafe {
+        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(output.pbData as *mut core::ffi::c_void)));
+        bytes
+    };
+    if bytes.len() != 32 {
+        bytes.fill(0);
+        return Err(io::Error::other("unsealed key is not 32 bytes"));
+    }
+    let mut secret = [0u8; 32];
+    secret.copy_from_slice(&bytes);
+    bytes.fill(0);
+    let key = SigningKey::from_bytes(&secret);
+    secret.fill(0);
+    Ok(key)
+}
+
+#[cfg(windows)]
+fn create_signing_key(key_path: &Path) -> io::Result<SigningKey> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+    // 首次运行：生成密钥、按当前用户封存、把 blob 落盘。
+    let key = SigningKey::generate(&mut OsRng);
+    let mut secret = key.to_bytes();
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: secret.len() as u32,
+        pbData: secret.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    let protected = unsafe {
+        CryptProtectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    secret.fill(0);
+    protected.map_err(|e| io::Error::other(format!("DPAPI seal failed: {e}")))?;
+    if output.pbData.is_null() || output.cbData == 0 {
+        return Err(io::Error::other("DPAPI returned an empty blob"));
+    }
+    let sealed = unsafe {
+        let sealed = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(output.pbData as *mut core::ffi::c_void)));
+        sealed
+    };
     if let Some(parent) = key_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(key_path, sealed)?;
+    // 先写临时文件并刷盘再改名，避免密钥文件留下半截内容后无法解密。
+    let temporary = key_path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| -> io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(&sealed)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, key_path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result?;
     Ok(key)
 }
 
 #[cfg(not(windows))]
-fn load_or_create_key(_key_path: &Path) -> io::Result<SigningKey> {
-    // 测试 / 非 Windows：用一把确定性的内存密钥，使签名逻辑在没有 DPAPI 时
-    // 仍可测试。这条路径绝不接触真实存储。
+fn create_signing_key(_key_path: &Path) -> io::Result<SigningKey> {
     Ok(SigningKey::from_bytes(&[7u8; 32]))
 }
 
-/// 为 `store_bytes` 构建并签名一个新的完整性块。
+/// 为 `store_bytes` 构建并签名一个新的完整性块。运行时写入路径使用
+/// [`seal_digest`] 避免重复哈希，这里保留完整入口供测试与兼容调用。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn seal(
     store_bytes: &[u8],
     prev_hash: &str,
     saved_at: i64,
     key: &SigningKey,
 ) -> IntegrityBlock {
-    let hash = hash_bytes(store_bytes);
+    seal_digest(&hash_bytes(store_bytes), prev_hash, saved_at, key)
+}
+
+/// 用已经计算好的 SHA-256 摘要签名，避免对大文件重复哈希。
+pub fn seal_digest(hash: &str, prev_hash: &str, saved_at: i64, key: &SigningKey) -> IntegrityBlock {
     let nonce = hex(&rand::random::<[u8; 16]>());
-    let message = signed_message(&hash, prev_hash, &nonce);
+    let message = signed_message(hash, prev_hash, &nonce);
     let signature = hex(&key.sign(&message).to_bytes());
     IntegrityBlock {
-        hash,
+        hash: hash.to_string(),
         prev_hash: prev_hash.to_string(),
         nonce,
         saved_at,
@@ -192,8 +289,15 @@ pub fn verify(block: &IntegrityBlock, store_bytes: &[u8]) -> IntegrityStatus {
     if block.hash.is_empty() {
         return IntegrityStatus::Legacy;
     }
-    // 存储字节的哈希必须等于块中记录的哈希。
-    if hash_bytes(store_bytes) != block.hash {
+    verify_digest(block, &hash_bytes(store_bytes))
+}
+
+/// 用已经计算好的摘要校验块：摘要必须等于块记录的哈希，且签名有效。
+pub fn verify_digest(block: &IntegrityBlock, digest: &str) -> IntegrityStatus {
+    if block.hash.is_empty() {
+        return IntegrityStatus::Legacy;
+    }
+    if digest != block.hash {
         return IntegrityStatus::Tampered;
     }
     // 签名必须用块自带的公钥验签通过。
