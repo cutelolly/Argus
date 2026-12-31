@@ -69,7 +69,10 @@
     "pickFailed": "ファイルまたはフォルダーを選択するダイアログを開けませんでした。",
     "invalidInterval": "この更新間隔はサポートされていません",
     "autostartNotInstalled": "このウィンドウは タスク マネージャーの置き換えによって開かれ、インストールされている Argus が見つからないため、ここでサインイン時の起動をオンにすることはできません。Argus を終了し、直接実行してから、これをオンにします。",
-    "openSystemToolFailed": "システム ツール「{target}」を開けませんでした。"
+    "openSystemToolFailed": "システム ツール「{target}」を開けませんでした。",
+    "invalidBackupCustomEvent": "カスタム イベント ルールが無効です: チャネルを入力し、プロバイダーまたは 0～65535 のイベント ID を 1 つ以上指定してください。名前に引用符や制御文字は使用できません。",
+    "invalidBackupFaultInterval": "この障害時フォールバック間隔はサポートされていません",
+    "tooManyBackupCustomEvents": "カスタム イベント ルールは最大 {count} 件です。"
   },
   "updater": {
     "devBuild": "開発ビルドはアップデートをチェックしません。",

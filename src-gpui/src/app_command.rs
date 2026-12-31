@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use crate::explorer::RestartError;
 use crate::hotkey::HotkeyError;
 use crate::settings::{
-    DesktopMonitorPatch, GraphicsAdapter, HistoryOptionsPatch, Language, Settings, SettingsView,
-    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, UpdateChannel, UpdateSource,
+    BackupMode, BackupTrigger, CustomBackupEvent, DesktopMonitorPatch, GraphicsAdapter,
+    HistoryOptionsPatch, Language, Settings, SettingsView, TaskbarMonitorPatch, Theme,
+    ThresholdsPatch, TrayPatch, UpdateChannel, UpdateSource,
 };
 use crate::tasks::{TaskError, TaskOptions};
 use crate::updater::{InstallError, UpdateStatus};
@@ -727,6 +728,17 @@ pub enum AppCommand {
         minimized: u64,
         tray: u64,
     },
+    SetBackupPolicy {
+        mode: BackupMode,
+        interval_secs: u64,
+        fault_interval_secs: u64,
+    },
+    SetBackupTriggers {
+        triggers: Vec<BackupTrigger>,
+    },
+    SetBackupCustomEvents {
+        events: Vec<CustomBackupEvent>,
+    },
     SetHotkey {
         hotkey: String,
     },
@@ -1224,6 +1236,9 @@ impl AppReply {
             | "set_taskbar_monitor"
             | "set_thresholds"
             | "set_background_intervals"
+            | "set_backup_policy"
+            | "set_backup_triggers"
+            | "set_backup_custom_events"
             | "set_hotkey"
             | "set_hotkey_enabled"
             | "resume_hotkey"
@@ -1399,6 +1414,9 @@ impl AppCommand {
             Self::SetTaskbarMonitor(_) => "set_taskbar_monitor",
             Self::SetThresholds(_) => "set_thresholds",
             Self::SetBackgroundIntervals { .. } => "set_background_intervals",
+            Self::SetBackupPolicy { .. } => "set_backup_policy",
+            Self::SetBackupTriggers { .. } => "set_backup_triggers",
+            Self::SetBackupCustomEvents { .. } => "set_backup_custom_events",
             Self::SetHotkey { .. } => "set_hotkey",
             Self::SetHotkeyEnabled { .. } => "set_hotkey_enabled",
             Self::SuspendHotkey => "suspend_hotkey",
@@ -1667,6 +1685,9 @@ impl AppCommand {
                 | Self::SetDesktopMonitor(_)
                 | Self::SetTaskbarMonitor(_)
                 | Self::SetThresholds(_)
+                | Self::SetBackupPolicy { .. }
+                | Self::SetBackupTriggers { .. }
+                | Self::SetBackupCustomEvents { .. }
         )
     }
 
@@ -1856,6 +1877,17 @@ impl AppCommand {
             Self::SetBackgroundIntervals { minimized, tray } => {
                 json!({ "minimized": minimized, "tray": tray })
             }
+            Self::SetBackupPolicy {
+                mode,
+                interval_secs,
+                fault_interval_secs,
+            } => json!({
+                "mode": mode,
+                "intervalSecs": interval_secs,
+                "faultIntervalSecs": fault_interval_secs
+            }),
+            Self::SetBackupTriggers { triggers } => json!({ "triggers": triggers }),
+            Self::SetBackupCustomEvents { events } => json!({ "events": events }),
             Self::SetHotkey { hotkey } => json!({ "hotkey": hotkey }),
             Self::SetRules { rules } => json!({ "rules": rules }),
             Self::HistoryPoints {

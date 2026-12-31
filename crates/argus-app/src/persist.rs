@@ -53,14 +53,14 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     if meta.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "记录文件超过大小上限",
+            "记录文件超过大小上限", // i18n-ignore：内部错误信息
         ));
     }
     let bytes = fs::read(path)?;
     if bytes.len() as u64 > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "记录文件超过大小上限",
+            "记录文件超过大小上限", // i18n-ignore：内部错误信息
         ));
     }
     Ok(bytes)
@@ -77,7 +77,7 @@ pub fn write_atomic_limited(path: &Path, bytes: &[u8], max_bytes: u64) -> io::Re
     if bytes.len() as u64 > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "记录内容超过大小上限",
+            "记录内容超过大小上限", // i18n-ignore：内部错误信息
         ));
     }
     if let Some(parent) = path.parent() {

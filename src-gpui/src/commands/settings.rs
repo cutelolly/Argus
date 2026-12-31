@@ -17,8 +17,9 @@ use crate::help::Guided;
 use crate::hotkey::HotkeyError;
 use crate::native_runtime::{Host, HostEvent};
 use crate::settings::{
-    DesktopMonitorPatch, GraphicsAdapter, HostGraphicsPort, Language, Settings, SettingsView,
-    TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayPatch, Unsaved, graphics_adapter_log,
+    BackupMode, BackupTrigger, CustomBackupEvent, DesktopMonitorPatch, GraphicsAdapter,
+    HostGraphicsPort, Language, Settings, SettingsView, TaskbarMonitorPatch, Theme,
+    ThresholdsPatch, TrayPatch, Unsaved, graphics_adapter_log,
 };
 use crate::shell::hotkey::{HotkeyChange, HotkeyFinish};
 
@@ -237,6 +238,41 @@ pub fn set_background_intervals(
     tray: u64,
 ) -> Result<SettingsView, String> {
     app_commands::set_background_intervals(app.settings(), &app.app().sampler, minimized, tray)?;
+    Ok(settings_view(app))
+}
+
+/// 保存任务时间线的保存模式、保存间隔与故障兜底间隔；立即生效。
+pub fn set_backup_policy(
+    app: &Host,
+    mode: BackupMode,
+    interval_secs: u64,
+    fault_interval_secs: u64,
+) -> Result<SettingsView, String> {
+    app_commands::set_backup_policy(
+        app.settings(),
+        &app.app().sampler,
+        mode,
+        interval_secs,
+        fault_interval_secs,
+    )?;
+    Ok(settings_view(app))
+}
+
+/// 保存联动保存启用的触发场景；立即生效。
+pub fn set_backup_triggers(
+    app: &Host,
+    triggers: Vec<BackupTrigger>,
+) -> Result<SettingsView, String> {
+    app_commands::set_backup_triggers(app.settings(), &app.app().sampler, triggers)?;
+    Ok(settings_view(app))
+}
+
+/// 保存用户自定义的事件日志触发来源；立即生效。
+pub fn set_backup_custom_events(
+    app: &Host,
+    events: Vec<CustomBackupEvent>,
+) -> Result<SettingsView, String> {
+    app_commands::set_backup_custom_events(app.settings(), &app.app().sampler, events)?;
     Ok(settings_view(app))
 }
 

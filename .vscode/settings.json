@@ -10,5 +10,8 @@
     "editor.defaultFormatter": "biomejs.biome",
     "editor.formatOnSave": true
   },
-  "files.watcherExclude": { "**/target/**": true }
+  "files.watcherExclude": {
+    "**/target/**": true
+  },
+  "cSpell.language": "en,en-US"
 }

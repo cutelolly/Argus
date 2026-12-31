@@ -12,11 +12,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use argus_core::Snapshot;
+use argus_core::system_backup::BackupEventUrgency;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
+
+use crate::settings::BackupMode;
 
 mod detect;
 mod domain_ai;
@@ -46,8 +50,13 @@ const MAX_FILE_EVENTS_PER_PROCESS: usize = 128;
 const MAX_TASK_FILE_EVENTS: usize = 512;
 const MAX_MACHINE_SAMPLES: usize = 4096;
 const RECENT_MACHINE_SAMPLES: usize = 1024;
-/// 周期保存与曲线追加的间隔；退出、降采样或分片合并时仍会立即落盘。
-const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// 默认的周期保存间隔；设置页可调整，退出、降采样或分片合并时仍会立即落盘。
+const SAVE_INTERVAL: Duration = Duration::from_secs(crate::settings::DEFAULT_BACKUP_INTERVAL);
+/// 普通系统备份事件触发保存的防抖窗口：窗口内的多次事件合并为一次保存，
+/// 窗口结束后由采样线程补一次尾部保存。
+const SYSTEM_EVENT_DEBOUNCE: Duration = Duration::from_secs(10);
+/// 关键硬件故障事件的防抖窗口：尽早落盘，避免被普通事件窗口吞掉。
+const FAULT_EVENT_DEBOUNCE: Duration = Duration::from_secs(1);
 /// 曲线尾部活动分片的目标大小。新增样本先并入最后一个分片并原位重写，
 /// 只有超过该预算才封存并新建分片，避免每次保存都增加一个文件、也避免
 /// 分片数很快达到上限触发整条曲线全量重建。
@@ -649,7 +658,7 @@ fn assemble_curve_chunk_file(
     let split = body
         .windows(MARKER.len())
         .position(|window| window == MARKER)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "曲线分片正文缺少样本字段"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "曲线分片正文缺少样本字段"))?; // i18n-ignore：内部错误信息
     let mut output = Vec::with_capacity(body.len() + 256);
     output.extend_from_slice(&body[..split]);
     output.extend_from_slice(b",\"hash\":\"");
@@ -683,7 +692,7 @@ fn write_curve_chunk_file(
     if bytes.len() > MAX_CURVE_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("曲线分片超过大小上限：{} 字节", bytes.len()),
+            format!("曲线分片超过大小上限：{} 字节", bytes.len()), // i18n-ignore：内部错误信息
         ));
     }
     atomic_write_synced(&dir.join(file_name), &bytes)?;
@@ -1380,6 +1389,386 @@ fn build_curve_chunks<'a>(
     chunks
 }
 
+/// 一次异步保存使用的数据快照。在持有任务时间线锁时构造，写盘在独立线程中
+/// 完成，避免文件刷盘阻塞采样与界面。
+struct SaveSnapshot {
+    path: PathBuf,
+    signing_key: Option<SigningKey>,
+    store: TaskStore,
+    curves: Vec<(u64, Vec<TaskResourceSample>, Vec<TaskProcessSeries>)>,
+    machine_samples: Vec<TaskResourceSample>,
+    saved_curves: HashMap<u64, SavedCurveState>,
+    saved_machine_curves: Option<SavedCurveState>,
+    curve_rebuild_needed: HashSet<u64>,
+    machine_rebuild_needed: bool,
+    /// 是否写入主文件；事件保存仅在元数据结构变化时写入。
+    write_metadata_file: bool,
+    metadata_fingerprint: u64,
+}
+
+/// 后台保存完成后返回给任务时间线的状态。
+struct SaveOutcome {
+    result: io::Result<()>,
+    saved_curves: HashMap<u64, SavedCurveState>,
+    saved_machine_curves: Option<SavedCurveState>,
+    curve_rebuild_needed: HashSet<u64>,
+    machine_rebuild_needed: bool,
+    integrity: Option<IntegrityBlock>,
+    signing_key: Option<SigningKey>,
+    metadata_fingerprint: u64,
+    /// 本次是否写入了主文件；用于区分曲线事件保存与周期兜底的主文件保存。
+    wrote_metadata: bool,
+}
+
+/// 独立保存线程：串行处理快照，并把结果写回共享槽位。
+struct SaveWorker {
+    tx: std::sync::mpsc::Sender<SaveSnapshot>,
+}
+
+impl SaveWorker {
+    fn start(result: Arc<Mutex<Option<SaveOutcome>>>) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<SaveSnapshot>();
+        let spawned = std::thread::Builder::new()
+            .name("argus-task-save".into())
+            .spawn(move || {
+                while let Ok(snapshot) = rx.recv() {
+                    let outcome = snapshot.write();
+                    if let Ok(mut slot) = result.lock() {
+                        *slot = Some(outcome);
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(Self { tx }),
+            Err(error) => {
+                argus_core::diagnostics::warn(
+                    "task timeline",
+                    format!("任务保存线程启动失败，改为同步保存：{error}"),
+                );
+                None
+            }
+        }
+    }
+}
+
+/// 主文件元数据结构指纹：只包含任务身份、阶段、进程身份与文件事件等低频变化
+/// 字段，忽略能量累计、采样计数、进程运行计数与监控范围等每拍变化的字段。
+/// 事件保存据此跳过主文件重写，把这些高频字段延迟到周期兜底、显式保存或退出。
+fn metadata_fingerprint(store: &TaskStore) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    store.version.hash(&mut hasher);
+    store.next_id.hash(&mut hasher);
+    store.automation.enabled.hash(&mut hasher);
+    store.automation.custom_programs.hash(&mut hasher);
+    for task in &store.tasks {
+        task.id.hash(&mut hasher);
+        task.title.hash(&mut hasher);
+        format!("{:?}", task.kind).hash(&mut hasher);
+        format!("{:?}", task.category).hash(&mut hasher);
+        format!("{:?}", task.status).hash(&mut hasher);
+        format!("{:?}", task.origin).hash(&mut hasher);
+        task.started_at.hash(&mut hasher);
+        task.ended_at.hash(&mut hasher);
+        task.truncated.hash(&mut hasher);
+        for phase in &task.phases {
+            phase.name.hash(&mut hasher);
+            phase.started_at.hash(&mut hasher);
+            phase.ended_at.hash(&mut hasher);
+        }
+        for process in &task.processes {
+            process.pid.hash(&mut hasher);
+            process.create_time.hash(&mut hasher);
+            process.name.hash(&mut hasher);
+            process.path.hash(&mut hasher);
+            process.root.hash(&mut hasher);
+            process
+                .parent
+                .map(|parent| (parent.pid, parent.create_time))
+                .hash(&mut hasher);
+            process.first_seen.hash(&mut hasher);
+            process.explicit.hash(&mut hasher);
+            for event in &process.file_events {
+                event.at.hash(&mut hasher);
+                event.path.hash(&mut hasher);
+                format!("{:?}", event.kind).hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// 取得签名密钥：已有缓存直接复用，否则首次读取或创建并缓存。
+fn load_signing_key_for(path: &Path) -> Option<SigningKey> {
+    let key_path = key_path_for(path);
+    match integrity::signing_key(&key_path) {
+        Ok(key) => Some(key),
+        Err(error) => {
+            argus_core::diagnostics::warn(
+                "task timeline",
+                format!("integrity key unavailable, saving unsigned: {error}"),
+            );
+            None
+        }
+    }
+}
+
+impl SaveSnapshot {
+    fn write(mut self) -> SaveOutcome {
+        let path = self.path.clone();
+        let mut result: io::Result<()> = Ok(());
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                result = Err(error);
+            }
+        }
+        if result.is_ok() {
+            if self.signing_key.is_none() {
+                self.signing_key = load_signing_key_for(&path);
+            }
+            let signing_key = self.signing_key.clone();
+            let mut live_files = HashSet::new();
+            match self.write_curves(&path, signing_key.as_ref()) {
+                Ok(files) => live_files = files,
+                Err(error) => result = Err(error),
+            }
+            if result.is_ok() {
+                match self.write_machine_curves(&path, signing_key.as_ref()) {
+                    Ok(files) => live_files.extend(files),
+                    Err(error) => result = Err(error),
+                }
+            }
+            if result.is_ok() {
+                if self.write_metadata_file {
+                    if let Err(error) = self.write_metadata(&path, signing_key.as_ref()) {
+                        result = Err(error);
+                    }
+                } else if path.exists() {
+                    ensure_backup_when_missing(&path);
+                }
+            }
+            if result.is_ok() {
+                if let Err(error) = retire_stale_curve_files(&path, &live_files) {
+                    argus_core::diagnostics::warn(
+                        "task timeline",
+                        format!("旧曲线分片归档失败: {error}"),
+                    );
+                }
+            }
+        }
+        let wrote_metadata = self.write_metadata_file && result.is_ok();
+        SaveOutcome {
+            result,
+            wrote_metadata,
+            saved_curves: self.saved_curves,
+            saved_machine_curves: self.saved_machine_curves,
+            curve_rebuild_needed: self.curve_rebuild_needed,
+            machine_rebuild_needed: self.machine_rebuild_needed,
+            integrity: self.store.integrity.clone(),
+            signing_key: self.signing_key,
+            metadata_fingerprint: self.metadata_fingerprint,
+        }
+    }
+
+    /// 写入任务元数据主文件（序列化、签名、备份、原子改名）。
+    fn write_metadata(&mut self, path: &Path, signing_key: Option<&SigningKey>) -> io::Result<()> {
+        let prior_block = self.store.integrity.take();
+        let unsigned = match serde_json::to_vec(&self.store) {
+            Ok(unsigned) => unsigned,
+            Err(error) => {
+                self.store.integrity = prior_block;
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+        };
+        let unsigned_hash = integrity::hash_bytes(&unsigned);
+
+        // 元数据没有变化且主文件仍在：磁盘内容已是最新，只确保回滚副本存在。
+        if let Some(block) = prior_block.as_ref()
+            && block.hash == unsigned_hash
+            && path.exists()
+        {
+            self.store.integrity = prior_block;
+            ensure_backup_when_missing(path);
+            return Ok(());
+        }
+
+        let prev_hash = prior_block
+            .as_ref()
+            .map(|block| block.hash.clone())
+            .unwrap_or_else(|| "0".repeat(64));
+        let bytes = match signing_key {
+            Some(key) => {
+                let block = integrity::seal_digest(&unsigned_hash, &prev_hash, now_ms(), key);
+                let bytes = assemble_store_file(&unsigned, &block)?;
+                self.store.integrity = Some(block);
+                bytes
+            }
+            None => {
+                // 密钥不可用时写出不带签名的完整数据，而不是保留与新内容不匹配
+                // 的旧签名块（那会让下次加载误判为篡改）。密钥恢复后下次保存
+                // 会重新签名升级。
+                self.store.integrity = None;
+                unsigned
+            }
+        };
+
+        let staged = stage_metadata_backup(path);
+        if let Err(error) = atomic_write_synced(path, &bytes) {
+            if staged {
+                let backup = backup_path_for(path);
+                let _ = std::fs::rename(&backup, path);
+            }
+            self.store.integrity = prior_block;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 增量写入任务曲线分片，返回当前应保留的分片文件名集合。
+    fn write_curves(
+        &mut self,
+        path: &Path,
+        signing_key: Option<&SigningKey>,
+    ) -> io::Result<HashSet<String>> {
+        let dir = curves_dir_for(path);
+        std::fs::create_dir_all(&dir)?;
+        let mut live_files: HashSet<String> = HashSet::new();
+        let mut live_ids = HashSet::new();
+        for (id, samples, process_samples) in &self.curves {
+            live_ids.insert(*id);
+            let overall = curve_signature(samples, process_samples);
+            if let Some(saved) = self.saved_curves.get(id)
+                && saved.overall == overall
+            {
+                for index in 0..saved.chunks.len() {
+                    live_files.insert(curve_file_name(*id, index));
+                }
+                continue;
+            }
+            let saved = self.saved_curves.remove(id);
+            let rebuild_needed = self.curve_rebuild_needed.contains(id);
+            let file_name = |index| curve_file_name(*id, index);
+            let target = CurveTarget {
+                dir: &dir,
+                task_id: *id,
+                file_name: &file_name,
+            };
+            match write_curve_store(
+                &target,
+                samples,
+                process_samples,
+                saved.as_ref(),
+                rebuild_needed,
+                signing_key,
+            ) {
+                Ok(outcome) => {
+                    live_files.extend(outcome.live_files);
+                    self.saved_curves.insert(*id, outcome.state);
+                    if outcome.rebuilt {
+                        self.curve_rebuild_needed.remove(id);
+                    }
+                }
+                Err(error) => {
+                    if let Some(saved) = saved {
+                        self.saved_curves.insert(*id, saved);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        self.saved_curves.retain(|id, _| live_ids.contains(id));
+        self.curve_rebuild_needed.retain(|id| live_ids.contains(id));
+        Ok(live_files)
+    }
+
+    /// 整机曲线使用独立增量分片，写入策略与任务曲线相同。
+    fn write_machine_curves(
+        &mut self,
+        path: &Path,
+        signing_key: Option<&SigningKey>,
+    ) -> io::Result<HashSet<String>> {
+        let dir = curves_dir_for(path);
+        std::fs::create_dir_all(&dir)?;
+        let overall = curve_signature(&self.machine_samples, &[]);
+        if let Some(saved) = self.saved_machine_curves.as_ref()
+            && saved.overall == overall
+        {
+            return Ok((0..saved.chunks.len()).map(machine_file_name).collect());
+        }
+        let saved = self.saved_machine_curves.take();
+        let rebuild_needed = self.machine_rebuild_needed;
+        let file_name = |index| machine_file_name(index);
+        let target = CurveTarget {
+            dir: &dir,
+            task_id: 0,
+            file_name: &file_name,
+        };
+        match write_curve_store(
+            &target,
+            &self.machine_samples,
+            &[],
+            saved.as_ref(),
+            rebuild_needed,
+            signing_key,
+        ) {
+            Ok(outcome) => {
+                self.saved_machine_curves = Some(outcome.state);
+                if outcome.rebuilt {
+                    self.machine_rebuild_needed = false;
+                }
+                Ok(outcome.live_files)
+            }
+            Err(error) => {
+                self.saved_machine_curves = saved;
+                Err(error)
+            }
+        }
+    }
+}
+
+/// 把不再使用的旧曲线分片移入 `tasks-curves/old`，按保留期与数量、
+/// 字节上限延迟清理；避免元数据回退或人工恢复时旧分片已经被立即删除。
+fn retire_stale_curve_files(path: &Path, live_files: &HashSet<String>) -> io::Result<()> {
+    let dir = curves_dir_for(path);
+    let old_dir = dir.join("old");
+    let now = now_ms();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy().to_string();
+            if !(name.starts_with("task-") || name.starts_with("machine-"))
+                || live_files.contains(&name)
+            {
+                continue;
+            }
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            if name.contains("tmp-") {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            std::fs::create_dir_all(&old_dir)?;
+            let target = old_dir.join(&name);
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+            if std::fs::rename(entry.path(), &target).is_err()
+                && std::fs::copy(entry.path(), &target).is_ok()
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            if let Ok(file) = std::fs::File::options().write(true).open(&target) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+        }
+    }
+    if old_dir.exists() {
+        cleanup_old_curve_files(&old_dir, now)?;
+    }
+    Ok(())
+}
+
 /// 可变的记录器，由采样器与宿主命令处理器共享。采样路径上的所有持久化都是
 /// 尽力而为；显式命令会直接拿到写入错误，而不是被静默地报为成功。
 pub struct TaskTimeline {
@@ -1390,6 +1779,29 @@ pub struct TaskTimeline {
     last_sample_ms: Option<i64>,
     dirty: bool,
     last_periodic_save: Instant,
+    /// 保存模式：持续周期保存，或跟随系统备份事件触发保存。
+    backup_mode: BackupMode,
+    /// 保存间隔；事件模式下作为无事件时的最长兜底间隔。
+    save_interval: Duration,
+    /// 硬件异常与故障场景启用时的兜底间隔。
+    fault_save_interval: Duration,
+    /// 当前是否启用硬件异常与故障场景；仅事件模式下影响兜底间隔。
+    fault_monitoring: bool,
+    /// 上次系统备份事件触发保存的时刻，用于节流。
+    last_event_save: Option<Instant>,
+    /// 事件窗口内收到事件后待补保存的尾部标记与截止时刻。
+    event_save_pending: bool,
+    event_save_deadline: Option<Instant>,
+    /// 待补保存的事件是否包含关键硬件故障事件。
+    pending_event_urgent: bool,
+    /// 上次已落盘主文件的元数据结构指纹，用于跳过仅高频字段变化时的重写。
+    saved_metadata_fingerprint: Option<u64>,
+    /// 后台保存线程与最近一次保存结果。
+    save_worker: Option<SaveWorker>,
+    save_result: Arc<Mutex<Option<SaveOutcome>>>,
+    save_in_flight: bool,
+    pending_save: bool,
+    pending_volatile: bool,
     /// 已写入磁盘的任务曲线分片签名，用于跳过未变化的曲线文件。
     saved_curves: HashMap<u64, SavedCurveState>,
     /// 整机曲线分片状态；整机样本独立存放在 `tasks-curves/machine-*.json`。
@@ -1434,6 +1846,22 @@ impl Default for TaskTimeline {
             dirty: false,
             gap_before_next_sample: false,
             last_periodic_save: Instant::now(),
+            backup_mode: BackupMode::default(),
+            save_interval: SAVE_INTERVAL,
+            fault_save_interval: Duration::from_secs(
+                crate::settings::DEFAULT_BACKUP_FAULT_INTERVAL,
+            ),
+            fault_monitoring: true,
+            last_event_save: None,
+            event_save_pending: false,
+            event_save_deadline: None,
+            pending_event_urgent: false,
+            saved_metadata_fingerprint: None,
+            save_worker: None,
+            save_result: Arc::new(Mutex::new(None)),
+            save_in_flight: false,
+            pending_save: false,
+            pending_volatile: false,
             saved_curves: HashMap::new(),
             saved_machine_curves: None,
             machine_rebuild_needed: false,
@@ -2284,10 +2712,7 @@ impl TaskTimeline {
             self.gap_before_next_sample = false;
             if interval_ms.is_some() {
                 self.dirty = true;
-                if self.last_periodic_save.elapsed() >= SAVE_INTERVAL {
-                    self.persist_best_effort();
-                    self.last_periodic_save = Instant::now();
-                }
+                self.maybe_request_periodic_save();
             }
             return;
         }
@@ -2587,10 +3012,148 @@ impl TaskTimeline {
             }
         }
         self.dirty = true;
-        if self.last_periodic_save.elapsed() >= SAVE_INTERVAL {
-            self.persist_best_effort();
-            self.last_periodic_save = Instant::now();
+        self.maybe_request_periodic_save();
+    }
+
+    /// 应用保存模式、保存间隔与故障兜底间隔；立即生效，不重置上次保存时间。
+    pub fn configure_save_policy(
+        &mut self,
+        mode: BackupMode,
+        interval: Duration,
+        fault_interval: Duration,
+        fault_monitoring: bool,
+    ) {
+        self.backup_mode = mode;
+        self.save_interval = if interval.is_zero() {
+            SAVE_INTERVAL
+        } else {
+            interval
+        };
+        self.fault_save_interval = if fault_interval.is_zero() {
+            Duration::from_secs(crate::settings::DEFAULT_BACKUP_FAULT_INTERVAL)
+        } else {
+            fault_interval
+        };
+        self.fault_monitoring = fault_monitoring;
+        if mode != BackupMode::SystemEvents {
+            self.clear_event_pending();
         }
+    }
+
+    fn effective_periodic_interval(&self) -> Duration {
+        if self.backup_mode == BackupMode::SystemEvents && self.fault_monitoring {
+            self.save_interval.min(self.fault_save_interval)
+        } else {
+            self.save_interval
+        }
+    }
+
+    fn clear_event_pending(&mut self) {
+        self.event_save_pending = false;
+        self.event_save_deadline = None;
+        self.pending_event_urgent = false;
+    }
+
+    /// 系统备份事件触发保存：事件模式生效。普通事件使用 10 秒窗口，关键硬件
+    /// 故障事件使用 1 秒窗口；窗口内的多次事件合并为一次，窗口结束后由采样
+    /// 线程补一次尾部保存，保证最后一次事件之后的数据也能落盘。
+    pub fn save_for_system_backup(&mut self, urgency: BackupEventUrgency) {
+        if self.backup_mode != BackupMode::SystemEvents {
+            return;
+        }
+        self.poll_save_result();
+        let now = Instant::now();
+        let urgent = urgency == BackupEventUrgency::Fault;
+        let interval = if urgent {
+            FAULT_EVENT_DEBOUNCE
+        } else {
+            SYSTEM_EVENT_DEBOUNCE
+        };
+        self.event_save_pending = true;
+        self.pending_event_urgent |= urgent;
+        let deadline = now + interval;
+        self.event_save_deadline = match self.event_save_deadline {
+            Some(existing) if urgent => Some(existing.min(deadline)),
+            Some(existing) if self.pending_event_urgent => Some(existing),
+            _ => Some(deadline),
+        };
+        let immediate = self
+            .last_event_save
+            .is_none_or(|at| now.saturating_duration_since(at) >= interval);
+        if !immediate || self.save_in_flight {
+            return;
+        }
+        self.last_event_save = Some(now);
+        if self.dirty || self.pending_save {
+            self.submit_save(false);
+        }
+    }
+
+    /// 采样线程每拍调用：应用后台保存结果，并处理事件尾部补保存、合并的保存
+    /// 请求与周期兜底。
+    pub fn flush_save_schedule(&mut self) {
+        self.poll_save_result();
+        if self.save_in_flight {
+            return;
+        }
+        let now = Instant::now();
+        if self.event_save_pending {
+            let urgent = self.pending_event_urgent;
+            let interval = if urgent {
+                FAULT_EVENT_DEBOUNCE
+            } else {
+                SYSTEM_EVENT_DEBOUNCE
+            };
+            let tail_due = self.event_save_deadline.is_some_and(|at| now >= at);
+            let throttle_due = self
+                .last_event_save
+                .is_none_or(|at| now.saturating_duration_since(at) >= interval);
+            if tail_due {
+                self.last_event_save = Some(now);
+                if self.dirty || self.pending_save {
+                    self.clear_event_pending();
+                    self.submit_save(false);
+                } else {
+                    self.clear_event_pending();
+                }
+                if self.save_in_flight {
+                    return;
+                }
+            } else if throttle_due {
+                self.last_event_save = Some(now);
+                if self.dirty || self.pending_save {
+                    self.event_save_deadline = Some(now + interval);
+                    self.submit_save(false);
+                    if self.save_in_flight {
+                        return;
+                    }
+                }
+            }
+        }
+        if self.pending_save {
+            let force_metadata = self.pending_volatile;
+            self.last_periodic_save = now;
+            self.submit_save(force_metadata);
+            return;
+        }
+        self.maybe_request_periodic_save();
+    }
+
+    fn maybe_request_periodic_save(&mut self) {
+        self.poll_save_result();
+        if self.save_in_flight {
+            return;
+        }
+        if !(self.dirty || self.pending_save) {
+            return;
+        }
+        let now = Instant::now();
+        if self.last_periodic_save.elapsed() < self.effective_periodic_interval() {
+            return;
+        }
+        self.last_periodic_save = now;
+        self.clear_event_pending();
+        self.submit_save(true);
     }
 
     fn update_power_status(&mut self, snapshot: &Snapshot) {
@@ -2990,313 +3553,169 @@ impl TaskTimeline {
     }
 
     pub fn persist_best_effort(&mut self) {
-        if let Err(error) = self.save_now() {
+        let _ = self.save_now();
+    }
+
+    /// 构造一次保存快照。`force_metadata` 为真时总是写入主文件（周期兜底、
+    /// 显式保存与退出）；否则仅在元数据结构指纹变化或主文件不存在时写入，
+    /// 避免能量累计等每拍变化字段导致事件保存反复重写 tasks.json。
+    fn build_save_snapshot(&mut self, force_metadata: bool) -> Option<SaveSnapshot> {
+        let path = self.path.clone()?;
+        self.store.version = TASK_STORE_VERSION;
+        let metadata_fingerprint = metadata_fingerprint(&self.store);
+        let write_metadata_file = force_metadata
+            || self.saved_metadata_fingerprint != Some(metadata_fingerprint)
+            || !path.exists();
+        let mut store = self.store.clone();
+        let mut curves = Vec::with_capacity(store.tasks.len());
+        for task in &mut store.tasks {
+            let samples = std::mem::take(&mut task.samples);
+            let process_samples = std::mem::take(&mut task.process_samples);
+            curves.push((task.id, samples, process_samples));
+        }
+        let machine_samples = std::mem::take(&mut store.machine_samples);
+        Some(SaveSnapshot {
+            path,
+            signing_key: self.signing_key.clone(),
+            store,
+            curves,
+            machine_samples,
+            saved_curves: self.saved_curves.clone(),
+            saved_machine_curves: self.saved_machine_curves.clone(),
+            curve_rebuild_needed: std::mem::take(&mut self.curve_rebuild_needed),
+            machine_rebuild_needed: std::mem::replace(&mut self.machine_rebuild_needed, false),
+            write_metadata_file,
+            metadata_fingerprint,
+        })
+    }
+
+    /// 提交异步保存；已有保存进行中时合并请求，等待完成后由采样线程继续处理。
+    fn submit_save(&mut self, force_metadata: bool) {
+        if self.path.is_none() {
+            self.pending_save = false;
+            self.pending_volatile = false;
+            return;
+        }
+        self.poll_save_result();
+        if self.save_in_flight {
+            self.pending_save = true;
+            self.pending_volatile |= force_metadata;
+            return;
+        }
+        let Some(snapshot) = self.build_save_snapshot(force_metadata) else {
+            return;
+        };
+        self.dirty = false;
+        self.pending_save = false;
+        self.pending_volatile = false;
+        self.save_in_flight = true;
+        if self.save_worker.is_none() {
+            self.save_worker = SaveWorker::start(self.save_result.clone());
+        }
+        if let Some(worker) = &self.save_worker {
+            match worker.tx.send(snapshot) {
+                Ok(()) => return,
+                Err(error) => {
+                    self.save_worker = None;
+                    let outcome = error.0.write();
+                    self.save_in_flight = false;
+                    let _ = self.apply_save_outcome(outcome);
+                    return;
+                }
+            }
+        }
+        let outcome = snapshot.write();
+        self.save_in_flight = false;
+        let _ = self.apply_save_outcome(outcome);
+    }
+
+    fn poll_save_result(&mut self) {
+        let outcome = self
+            .save_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(outcome) = outcome {
+            self.save_in_flight = false;
+            let _ = self.apply_save_outcome(outcome);
+        }
+    }
+
+    fn wait_for_in_flight(&mut self) {
+        self.poll_save_result();
+        while self.save_in_flight {
+            std::thread::sleep(Duration::from_millis(2));
+            self.poll_save_result();
+        }
+    }
+
+    fn apply_save_outcome(&mut self, outcome: SaveOutcome) -> io::Result<()> {
+        let SaveOutcome {
+            result,
+            wrote_metadata,
+            saved_curves,
+            saved_machine_curves,
+            curve_rebuild_needed,
+            machine_rebuild_needed,
+            integrity,
+            signing_key,
+            metadata_fingerprint,
+        } = outcome;
+        self.saved_curves = saved_curves;
+        self.saved_machine_curves = saved_machine_curves;
+        self.curve_rebuild_needed.extend(curve_rebuild_needed);
+        self.machine_rebuild_needed |= machine_rebuild_needed;
+        self.store.integrity = integrity;
+        if signing_key.is_some() && self.signing_key.is_none() {
+            self.signing_key = signing_key;
+        }
+        if let Err(error) = result {
+            self.dirty = true;
             let path = self
                 .path
                 .as_deref()
                 .unwrap_or_else(|| Path::new("tasks.json"));
             argus_core::diagnostics::file_failure("task timeline save", path, &error);
-        }
-    }
-
-    /// 序列化并原子替换任务主文件，再写入签名。
-    ///
-    /// 主文件只包含任务元数据；各任务的资源曲线单独写到
-    /// `tasks-curves/task-<id>.json`，所以周期保存时只重写发生变化
-    /// 的曲线文件，不再反复重写整份大文件。
-    ///
-    /// 主文件使用紧凑 JSON 保存，签名块按“曲线为空的主文件”计算；旧版
-    /// 把曲线内嵌在 JSON 里的文件会在下次保存时迁移到独立文件。
-    pub fn save_now(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.clone() else {
-            return Ok(());
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        self.store.version = TASK_STORE_VERSION;
-        // 签名密钥只解封一次，本次保存的所有文件共用。
-        let signing_key = self.signing_key_for(&path);
-
-        // 先把曲线数据从主存储取出，主文件只序列化任务元数据与签名。
-        let mut curves: Vec<(u64, Vec<TaskResourceSample>, Vec<TaskProcessSeries>)> =
-            Vec::with_capacity(self.store.tasks.len());
-        for task in &mut self.store.tasks {
-            let samples = std::mem::take(&mut task.samples);
-            let process_samples = std::mem::take(&mut task.process_samples);
-            curves.push((task.id, samples, process_samples));
-        }
-
-        // 整机样本同样先移出主存储，避免写入 tasks.json；随后写入独立分片。
-        let machine_samples = std::mem::take(&mut self.store.machine_samples);
-
-        // 先写任务曲线与整机曲线分片，全部成功后再替换 tasks.json 主文件，
-        // 避免主文件已经指向新状态而曲线尚未写完。
-        let curves_result = self.write_curves(&path, &curves, signing_key.as_ref());
-        let machine_result = if curves_result.is_ok() {
-            self.write_machine_curves(&path, &machine_samples, signing_key.as_ref())
-        } else {
-            Ok(HashSet::new())
-        };
-        let metadata_result = if curves_result.is_ok() && machine_result.is_ok() {
-            self.write_metadata(&path, signing_key.as_ref())
-        } else {
-            Ok(())
-        };
-
-        // 无论写入成功与否，都把曲线与整机样本放回内存，避免界面丢失数据。
-        for ((_, samples, process_samples), task) in
-            curves.into_iter().zip(self.store.tasks.iter_mut())
-        {
-            task.samples = samples;
-            task.process_samples = process_samples;
-        }
-        self.store.machine_samples = machine_samples;
-
-        let live_files = curves_result?;
-        let machine_files = machine_result?;
-        metadata_result?;
-        let mut all_live = live_files;
-        all_live.extend(machine_files);
-        if let Err(error) = self.retire_stale_curve_files(&path, &all_live) {
-            argus_core::diagnostics::warn("task timeline", format!("旧曲线分片归档失败: {error}"));
-        }
-        self.dirty = false;
-        Ok(())
-    }
-
-    /// 取得签名密钥：加载时已缓存则直接复用，否则首次读取或创建并缓存。
-    fn signing_key_for(&mut self, path: &Path) -> Option<SigningKey> {
-        if let Some(key) = &self.signing_key {
-            return Some(key.clone());
-        }
-        let key_path = key_path_for(path);
-        match integrity::signing_key(&key_path) {
-            Ok(key) => {
-                self.signing_key = Some(key.clone());
-                Some(key)
-            }
-            Err(error) => {
-                argus_core::diagnostics::warn(
-                    "task timeline",
-                    format!("integrity key unavailable, saving unsigned: {error}"),
-                );
-                None
-            }
-        }
-    }
-
-    /// 写入任务元数据主文件（序列化、签名、备份、原子改名）。
-    ///
-    /// 只序列化一次：先把签名块留空得到被签名字节并计算摘要，再把签名块
-    /// 直接拼接到末尾，避免为了插入签名块而重新序列化整份存储。元数据
-    /// 与磁盘内容完全一致时跳过重写与重新签名，进一步减少磁盘写入。
-    fn write_metadata(&mut self, path: &Path, signing_key: Option<&SigningKey>) -> io::Result<()> {
-        let prior_block = self.store.integrity.take();
-        let unsigned = serde_json::to_vec(&self.store)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let unsigned_hash = integrity::hash_bytes(&unsigned);
-
-        // 元数据没有变化且主文件仍在：磁盘内容已是最新，只确保回滚副本存在。
-        if let Some(block) = prior_block.as_ref()
-            && block.hash == unsigned_hash
-            && path.exists()
-        {
-            self.store.integrity = prior_block;
-            ensure_backup_when_missing(path);
-            return Ok(());
-        }
-
-        // 链头：有旧签名块就接在它后面，否则从全零哈希开始。
-        let prev_hash = prior_block
-            .as_ref()
-            .map(|block| block.hash.clone())
-            .unwrap_or_else(|| "0".repeat(64));
-        let bytes = match signing_key {
-            Some(key) => {
-                let block = integrity::seal_digest(&unsigned_hash, &prev_hash, now_ms(), key);
-                let bytes = assemble_store_file(&unsigned, &block)?;
-                self.store.integrity = Some(block);
-                bytes
-            }
-            None => {
-                // 密钥不可用时写出不带签名的完整数据，而不是保留与新内容不匹配
-                // 的旧签名块（那会让下次加载误判为篡改）。密钥恢复后下次保存
-                // 会重新签名升级。
-                self.store.integrity = None;
-                unsigned
-            }
-        };
-
-        // 替换主文件之前把当前主文件移动为回滚副本（独立文件、不复制数据），
-        // 再原子写入新主文件；改名失败时把副本移回主文件。
-        let staged = stage_metadata_backup(path);
-        if let Err(error) = atomic_write_synced(path, &bytes) {
-            if staged {
-                let backup = backup_path_for(path);
-                let _ = std::fs::rename(&backup, path);
-            }
             return Err(error);
         }
+        self.saved_metadata_fingerprint = Some(metadata_fingerprint);
+        if wrote_metadata {
+            self.last_periodic_save = Instant::now();
+        }
         Ok(())
     }
 
-    /// 增量写入任务曲线分片，返回当前应保留的分片文件名集合。
-    /// 曲线未变化时不写盘；新增样本优先并入尾部活动分片。
-    fn write_curves(
-        &mut self,
-        path: &Path,
-        curves: &[(u64, Vec<TaskResourceSample>, Vec<TaskProcessSeries>)],
-        signing_key: Option<&SigningKey>,
-    ) -> io::Result<HashSet<String>> {
-        let dir = curves_dir_for(path);
-        std::fs::create_dir_all(&dir)?;
-        let mut live_files: HashSet<String> = HashSet::new();
-        let mut live_ids = HashSet::new();
-        for (id, samples, process_samples) in curves {
-            live_ids.insert(*id);
-            // 曲线未变化时直接沿用已有分片，不克隆状态也不触碰磁盘。
-            let overall = curve_signature(samples, process_samples);
-            if let Some(saved) = self.saved_curves.get(id)
-                && saved.overall == overall
-            {
-                for index in 0..saved.chunks.len() {
-                    live_files.insert(curve_file_name(*id, index));
-                }
-                continue;
-            }
-            let saved = self.saved_curves.remove(id);
-            let rebuild_needed = self.curve_rebuild_needed.contains(id);
-            let file_name = |index| curve_file_name(*id, index);
-            let target = CurveTarget {
-                dir: &dir,
-                task_id: *id,
-                file_name: &file_name,
-            };
-            match write_curve_store(
-                &target,
-                samples,
-                process_samples,
-                saved.as_ref(),
-                rebuild_needed,
-                signing_key,
-            ) {
-                Ok(outcome) => {
-                    live_files.extend(outcome.live_files);
-                    self.saved_curves.insert(*id, outcome.state);
-                    if outcome.rebuilt {
-                        self.curve_rebuild_needed.remove(id);
-                    }
-                }
-                Err(error) => {
-                    if let Some(saved) = saved {
-                        self.saved_curves.insert(*id, saved);
-                    }
-                    return Err(error);
-                }
-            }
+    /// 同步保存：用于显式保存、任务操作与退出路径。若后台保存正在进行，
+    /// 先等待它完成并应用结果，再写入包含最新状态的完整主文件与曲线。
+    pub fn save_now(&mut self) -> io::Result<()> {
+        self.poll_save_result();
+        if self.save_in_flight {
+            self.wait_for_in_flight();
         }
-        self.saved_curves.retain(|id, _| live_ids.contains(id));
-        self.curve_rebuild_needed.retain(|id| live_ids.contains(id));
-        Ok(live_files)
-    }
-
-    /// 整机曲线使用独立增量分片，写入策略与任务曲线相同。
-    fn write_machine_curves(
-        &mut self,
-        path: &Path,
-        samples: &[TaskResourceSample],
-        signing_key: Option<&SigningKey>,
-    ) -> io::Result<HashSet<String>> {
-        let dir = curves_dir_for(path);
-        std::fs::create_dir_all(&dir)?;
-        let overall = curve_signature(samples, &[]);
-        if let Some(saved) = self.saved_machine_curves.as_ref()
-            && saved.overall == overall
-        {
-            return Ok((0..saved.chunks.len()).map(machine_file_name).collect());
-        }
-        let saved = self.saved_machine_curves.take();
-        let rebuild_needed = self.machine_rebuild_needed;
-        let file_name = |index| machine_file_name(index);
-        let target = CurveTarget {
-            dir: &dir,
-            task_id: 0,
-            file_name: &file_name,
+        self.clear_event_pending();
+        self.pending_save = false;
+        self.pending_volatile = false;
+        let Some(snapshot) = self.build_save_snapshot(true) else {
+            return Ok(());
         };
-        match write_curve_store(
-            &target,
-            samples,
-            &[],
-            saved.as_ref(),
-            rebuild_needed,
-            signing_key,
-        ) {
-            Ok(outcome) => {
-                self.saved_machine_curves = Some(outcome.state);
-                if outcome.rebuilt {
-                    self.machine_rebuild_needed = false;
-                }
-                Ok(outcome.live_files)
-            }
-            Err(error) => {
-                self.saved_machine_curves = saved;
-                Err(error)
-            }
-        }
+        self.dirty = false;
+        let outcome = snapshot.write();
+        self.apply_save_outcome(outcome)
     }
 
-    /// 把不再使用的旧曲线分片移入 `tasks-curves/old`，按保留期与数量、
-    /// 字节上限延迟清理；避免元数据回退或人工恢复时旧分片已经被立即删除。
-    fn retire_stale_curve_files(
-        &self,
-        path: &Path,
-        live_files: &HashSet<String>,
-    ) -> io::Result<()> {
-        let dir = curves_dir_for(path);
-        let old_dir = dir.join("old");
-        let now = now_ms();
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy().to_string();
-                if !(name.starts_with("task-") || name.starts_with("machine-"))
-                    || live_files.contains(&name)
-                {
-                    continue;
-                }
-                if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-                    continue;
-                }
-                if name.contains("tmp-") {
-                    let _ = std::fs::remove_file(entry.path());
-                    continue;
-                }
-                std::fs::create_dir_all(&old_dir)?;
-                let target = old_dir.join(&name);
-                if target.exists() {
-                    let _ = std::fs::remove_file(&target);
-                }
-                if std::fs::rename(entry.path(), &target).is_err()
-                    && std::fs::copy(entry.path(), &target).is_ok()
-                {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-                // 以移入旧目录的时刻作为保留期起点，避免旧文件因原修改时间过早被立即清理。
-                if let Ok(file) = std::fs::File::options().write(true).open(&target) {
-                    let _ = file.set_modified(SystemTime::now());
-                }
-            }
-        }
-        if old_dir.exists() {
-            cleanup_old_curve_files(&old_dir, now)?;
-        }
-        Ok(())
+    #[cfg(test)]
+    fn wait_for_save(&mut self) {
+        self.wait_for_in_flight();
+        self.poll_save_result();
     }
 
     pub fn shutdown(&mut self) {
-        if self.dirty {
-            self.persist_best_effort();
+        self.poll_save_result();
+        if self.save_in_flight {
+            self.wait_for_in_flight();
+        }
+        if self.dirty || self.pending_save || self.event_save_pending {
+            let _ = self.save_now();
         }
     }
 
@@ -3883,6 +4302,377 @@ mod tests {
             },
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn system_backup_events_throttle_with_tail_save_and_fault_priority() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-backup-events-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(300, base).unwrap();
+        timeline.start(
+            Some("事件".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.observe(&snapshot(base, vec![row(300, 10, base, 0)], 40.0));
+        timeline.observe(&snapshot(base + 1000, vec![row(300, 10, base, 1000)], 40.0));
+        assert!(timeline.dirty);
+        // 持续模式：系统快照事件不触发保存。
+        timeline.configure_save_policy(
+            BackupMode::Continuous,
+            Duration::from_secs(3600),
+            Duration::from_secs(300),
+            false,
+        );
+        timeline.save_for_system_backup(BackupEventUrgency::Normal);
+        assert!(timeline.dirty);
+        assert!(!path.exists());
+
+        // 事件模式：首次事件立即异步保存，并保留 10 秒窗口的尾部补保存。
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(3600),
+            Duration::from_secs(300),
+            true,
+        );
+        timeline.save_for_system_backup(BackupEventUrgency::Normal);
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        assert!(path.exists());
+        assert!(timeline.event_save_pending);
+        let tail_deadline = timeline.event_save_deadline.expect("尾部保存截止时间");
+        assert!(tail_deadline > Instant::now() + Duration::from_secs(8));
+
+        // 窗口内的新变化不会立即写盘，只更新待保存标记与尾部截止时间。
+        timeline.observe(&snapshot(base + 2000, vec![row(300, 10, base, 2000)], 40.0));
+        assert!(timeline.dirty);
+        timeline.save_for_system_backup(BackupEventUrgency::Normal);
+        assert!(timeline.dirty);
+        assert!(timeline.event_save_pending);
+        timeline.flush_save_schedule();
+        assert!(timeline.dirty);
+        assert!(!path.exists() || timeline.event_save_pending);
+
+        // 窗口结束后由采样线程补一次尾部保存，把最后一次事件后的数据落盘。
+        timeline.event_save_deadline = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("monotonic clock long enough"),
+        );
+        timeline.flush_save_schedule();
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        assert!(!timeline.event_save_pending);
+        assert!(path.exists());
+        assert_eq!(
+            timeline
+                .store
+                .tasks
+                .first()
+                .map(|task| task.samples.len())
+                .unwrap_or(0),
+            2
+        );
+        let curves = curves_dir_for(&path);
+        let mut curve_text = String::new();
+        if let Ok(entries) = std::fs::read_dir(&curves) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("task-") {
+                    curve_text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+                }
+            }
+        }
+        assert!(curve_text.contains(&(base + 2000).to_string()));
+
+        // 关键硬件故障事件使用 1 秒窗口：即使普通 10 秒窗口尚未结束也立即保存。
+        timeline.observe(&snapshot(base + 3000, vec![row(300, 10, base, 3000)], 40.0));
+        assert!(timeline.dirty);
+        timeline.last_event_save = Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .expect("monotonic clock long enough"),
+        );
+        timeline.save_for_system_backup(BackupEventUrgency::Fault);
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        assert!(timeline.pending_event_urgent);
+        let fault_deadline = timeline.event_save_deadline.expect("故障尾部截止时间");
+        assert!(fault_deadline <= Instant::now() + Duration::from_secs(2));
+
+        // 故障尾部保存同样由采样线程在 1 秒窗口结束后补写。
+        timeline.observe(&snapshot(base + 4000, vec![row(300, 10, base, 4000)], 40.0));
+        timeline.event_save_deadline = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("monotonic clock long enough"),
+        );
+        timeline.flush_save_schedule();
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        assert!(!timeline.event_save_pending);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fault_interval_shortens_event_mode_fallback_only() {
+        let mut timeline = TaskTimeline::default();
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(3600),
+            Duration::from_secs(300),
+            true,
+        );
+        assert_eq!(
+            timeline.effective_periodic_interval(),
+            Duration::from_secs(300)
+        );
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(60),
+            Duration::from_secs(300),
+            true,
+        );
+        assert_eq!(
+            timeline.effective_periodic_interval(),
+            Duration::from_secs(60)
+        );
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(3600),
+            Duration::from_secs(300),
+            false,
+        );
+        assert_eq!(
+            timeline.effective_periodic_interval(),
+            Duration::from_secs(3600)
+        );
+        timeline.configure_save_policy(
+            BackupMode::Continuous,
+            Duration::from_secs(60),
+            Duration::from_secs(15),
+            true,
+        );
+        assert_eq!(
+            timeline.effective_periodic_interval(),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn configured_interval_drives_periodic_saves_in_both_modes() {
+        let defaults = TaskTimeline::default();
+        assert_eq!(defaults.backup_mode, BackupMode::SystemEvents);
+        assert_eq!(defaults.save_interval, Duration::from_secs(3600));
+        let dir = std::env::temp_dir().join(format!(
+            "argus-backup-interval-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(400, base).unwrap();
+        timeline.start(
+            Some("间隔".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        // 事件模式下保存间隔与故障兜底间隔取较短者作为最长兜底间隔。
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(15),
+            Duration::from_secs(300),
+            true,
+        );
+        timeline.last_periodic_save = Instant::now()
+            .checked_sub(Duration::from_secs(16))
+            .expect("monotonic clock long enough");
+        timeline.observe(&snapshot(base, vec![row(400, 10, base, 0)], 40.0));
+        assert!(!timeline.dirty);
+        timeline.wait_for_save();
+        assert!(path.exists());
+
+        // 持续模式同样按配置的间隔周期保存。
+        std::fs::remove_file(&path).unwrap();
+        timeline.configure_save_policy(
+            BackupMode::Continuous,
+            Duration::from_secs(15),
+            Duration::from_secs(300),
+            false,
+        );
+        timeline.last_periodic_save = Instant::now()
+            .checked_sub(Duration::from_secs(14))
+            .expect("monotonic clock long enough");
+        timeline.observe(&snapshot(base + 1000, vec![row(400, 10, base, 1000)], 40.0));
+        assert!(timeline.dirty);
+        assert!(!path.exists());
+        timeline.last_periodic_save = Instant::now()
+            .checked_sub(Duration::from_secs(16))
+            .expect("monotonic clock long enough");
+        timeline.observe(&snapshot(base + 2000, vec![row(400, 10, base, 2000)], 40.0));
+        assert!(!timeline.dirty);
+        timeline.wait_for_save();
+        assert!(path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn event_save_skips_metadata_rewrite_until_structure_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-backup-metadata-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(500, base).unwrap();
+        timeline.start(
+            Some("写放大".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.observe(&snapshot(base, vec![row(500, 10, base, 0)], 40.0));
+        timeline.observe(&snapshot(base + 1, vec![row(500, 10, base, 1)], 40.0));
+        timeline.save_now().unwrap();
+        let initial_metadata = std::fs::read(&path).unwrap();
+        let initial_fingerprint = metadata_fingerprint(&timeline.store);
+        timeline.configure_save_policy(
+            BackupMode::SystemEvents,
+            Duration::from_secs(3600),
+            Duration::from_secs(300),
+            true,
+        );
+
+        // 只有能量、采样计数与进程运行计数等高频字段变化：事件保存只更新曲线。
+        timeline.observe(&snapshot(base + 1000, vec![row(500, 10, base, 1000)], 40.0));
+        assert!(timeline.dirty);
+        assert_eq!(metadata_fingerprint(&timeline.store), initial_fingerprint);
+        let before_event_save = timeline.last_periodic_save;
+        timeline.save_for_system_backup(BackupEventUrgency::Normal);
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        assert_eq!(std::fs::read(&path).unwrap(), initial_metadata);
+        // 只写曲线的事件保存不重置周期兜底计时，避免持续事件无限推迟主文件写入。
+        assert_eq!(timeline.last_periodic_save, before_event_save);
+
+        // 周期兜底或显式保存写入完整主文件，把延迟的高频字段落盘。
+        timeline.save_now().unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), initial_metadata);
+
+        // 结构变化（新增进程）会更新指纹，事件保存重新写入主文件。
+        let task_id = timeline.store.tasks[0].id;
+        timeline.task_mut(task_id).processes.push(TrackedProcess {
+            pid: 501,
+            create_time: base,
+            first_seen: base + 2000,
+            last_seen: base + 2000,
+            ..TrackedProcess::default()
+        });
+        assert_ne!(metadata_fingerprint(&timeline.store), initial_fingerprint);
+        timeline.observe(&snapshot(
+            base + 2000,
+            vec![row(500, 10, base, 2000), row(501, 5, base, 0)],
+            40.0,
+        ));
+        timeline.last_event_save = None;
+        timeline.save_for_system_backup(BackupEventUrgency::Normal);
+        timeline.wait_for_save();
+        assert!(!timeline.dirty);
+        let reloaded = TaskTimeline::load(path.clone());
+        assert_eq!(reloaded.store.tasks[0].processes.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_fingerprint_ignores_high_frequency_fields() {
+        let mut timeline = TaskTimeline::default();
+        let process = ProcessInstance::new(600, 1000).unwrap();
+        let id = timeline.start(
+            Some("指纹".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![process],
+            1000,
+        );
+        let baseline = metadata_fingerprint(&timeline.store);
+        let task = timeline.task_mut(id);
+        task.energy.estimated_cpu_joules += 12.5;
+        task.sample_intervals += 3;
+        task.gaps += 1;
+        task.processes[0].last_seen = 9999;
+        task.processes[0].cpu_ms += 100;
+        task.processes[0].memory_peak_bytes = 1024;
+        task.samples.push(TaskResourceSample::default());
+        task.process_samples.push(TaskProcessSeries {
+            pid: 600,
+            create_time: 1000,
+            samples: vec![],
+        });
+        assert_eq!(metadata_fingerprint(&timeline.store), baseline);
+        timeline.task_mut(id).title = "改名".into();
+        assert_ne!(metadata_fingerprint(&timeline.store), baseline);
+    }
+
+    #[test]
+    fn in_flight_save_requests_are_merged_and_flushed() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-backup-merge-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(700, base).unwrap();
+        timeline.start(
+            Some("合并".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.observe(&snapshot(base, vec![row(700, 10, base, 0)], 40.0));
+        // 模拟已有保存进行中：新的保存请求只记录合并标记，不并发提交。
+        timeline.save_in_flight = true;
+        timeline.submit_save(false);
+        assert!(timeline.pending_save);
+        assert!(!timeline.pending_volatile);
+        timeline.submit_save(true);
+        assert!(timeline.pending_save);
+        assert!(timeline.pending_volatile);
+        // 进行中的保存完成后，采样线程的 flush 合并请求并写入完整主文件。
+        timeline.save_in_flight = false;
+        timeline.flush_save_schedule();
+        timeline.wait_for_save();
+        assert!(!timeline.pending_save);
+        assert!(!timeline.pending_volatile);
+        assert!(!timeline.dirty);
+        assert!(path.exists());
+        let reloaded = TaskTimeline::load(path.clone());
+        assert_eq!(reloaded.store.tasks.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

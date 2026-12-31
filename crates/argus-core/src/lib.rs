@@ -68,6 +68,7 @@ pub mod signatures;
 pub mod standby;
 pub mod startup;
 pub mod system;
+pub mod system_backup;
 pub mod theme;
 pub mod units;
 #[cfg(windows)]

@@ -463,6 +463,58 @@
       "desktop": "Masaüstü izleyicisi açık: bu aralık uygulanmaz ve örnekleme her {seconds} sn'de bir yapılır.",
       "taskbar": "Görev çubuğu izleyicisi açık: bu aralık uygulanmaz ve örnekleme her {seconds} sn'de bir yapılır.",
       "both": "Masaüstü ve görev çubuğu izleyicileri açık: bu aralık uygulanmaz ve örnekleme her {seconds} sn'de bir yapılır."
+    },
+    "backup": {
+      "mode": {
+        "title": "Yedekleme modu",
+        "desc": "Görev zaman çizelgesinin nasıl kaydedileceği. Sürekli kaydetme, kaydetme aralığında yazar. Sistem anlık görüntü olaylarını izle, Windows bir geri yükleme noktası, gölge kopya veya sistem görüntüsü yedeklemesi oluşturduğunda ya da güvenlik veya güvenlik duvarı ayarlarını, donanım cihazlarını veya anlık görüntüyü tetikleyen diğer durumları değiştirdiğinde hemen kaydeder, aksi hâlde kaydetme aralığını en uzun aralık olarak kullanır.",
+        "continuous": "Sürekli kaydet",
+        "systemEvents": "Sistem anlık görüntü olaylarını izle"
+      },
+      "interval": {
+        "title": "Kaydetme aralığı",
+        "descContinuous": "Görev zaman çizelgesi ve grafikleri bu aralıkla kaydedilir.",
+        "descEvents": "Sistem anlık görüntü olayı olmadığında en uzun aralık. Bir geri yükleme noktası, gölge kopya, sistem görüntüsü yedeklemesi, güvenlik veya güvenlik duvarı ayarı değişikliği, donanım cihazı değişikliği veya benzeri bir olay algılandığında hemen kaydedilir.",
+        "seconds": "{seconds} sn",
+        "minutes": "{minutes} dk",
+        "hour": "1 saat"
+      },
+      "error": "Yedekleme ayarı kaydedilemedi: {error}",
+      "triggers": {
+        "title": "Tetikleme senaryoları",
+        "desc": "Bağlantılı kaydetme için izlenen sistem olayları. Bir senaryo kapatıldığında onun için anında kaydetme durur, ancak kaydetme aralığı yedek olarak geçerli kalır; yalnızca Sistem anlık görüntü olaylarını izle modunda etkindir.",
+        "restorePoints": "Geri yükleme noktaları",
+        "shadowCopies": "Gölge kopyalar",
+        "systemImageBackup": "Sistem görüntüsü yedeklemesi",
+        "firewall": "Güvenlik duvarı ayarları",
+        "security": "Güvenlik ayarları",
+        "hardware": "Donanım cihazı değişiklikleri",
+        "hardwareFault": "Donanım hataları ve arızaları",
+        "serviceInstall": "Hizmet yükleme",
+        "windowsUpdate": "Windows Update",
+        "applicationInstall": "Uygulama yükleme ve kaldırma"
+      },
+      "custom": {
+        "title": "Özel olaylar",
+        "desc": "Bağlantılı kayıt tetikleyicisi olarak herhangi bir Windows olay günlüğü kanalı, sağlayıcısı veya olay kimliği ekleyin. Yalnızca Sistem anlık görüntü olaylarını izle modunda geçerlidir ve yukarıdaki senaryo anahtarlarından bağımsızdır; kanal zorunludur, bir sağlayıcı veya en az bir olay kimliği girin, olay kimliklerini virgül veya boşlukla ayırın, alanı boş bırakmak kısıtlama olmadığı anlamına gelir; en fazla 32 kural.",
+        "channel": "Kanal",
+        "channelPlaceholder": "örn. Application veya System",
+        "provider": "Sağlayıcı",
+        "providerPlaceholder": "örn. MsiInstaller (isteğe bağlı)",
+        "eventIds": "Olay kimlikleri",
+        "eventIdsPlaceholder": "örn. 1033, 11707 (isteğe bağlı)",
+        "add": "Ekle",
+        "empty": "Henüz özel olay eklenmedi.",
+        "allEvents": "Tüm olaylar",
+        "removeLabel": "{channel} özel olayını kaldır",
+        "invalid": "Geçersiz özel olay kuralı: bir kanal girin ve bir sağlayıcı veya 0–65535 aralığında en az bir olay kimliği belirtin; adlar tırnak veya denetim karakteri içeremez.",
+        "limit": "En fazla {count} özel olay kuralına izin verilir.",
+        "duplicate": "Bu özel olay kuralı zaten var."
+      },
+      "faultInterval": {
+        "title": "Arıza yedekleme aralığı",
+        "desc": "Donanım arızası tetikleyicileri etkin olduğunda kullanılan yedek kaydetme aralığıdır. Bu aralık ile kaydetme aralığından kısa olanı kullanılır; böylece yalnızca yeniden başlatmadan sonra yazılan çökme veya elektrik kesintisi olaylarına bağımlı kalınmaz."
+      }
     }
   },
   "rules": {

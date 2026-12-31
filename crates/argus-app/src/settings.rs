@@ -19,6 +19,10 @@ use std::time::Duration;
 use argus_core::history::{HistoryDetail, HistoryLimit, HistoryOptions, RecordGroups, Recording};
 use argus_core::i18n::Locale;
 use argus_core::rules::ProcessRule;
+pub use argus_core::system_backup::{
+    BackupTrigger, CustomBackupEvent, MAX_CUSTOM_EVENT_ID, MAX_CUSTOM_EVENT_IDS,
+    MAX_CUSTOM_EVENT_SOURCES, normalize_custom_events,
+};
 pub use closing::ShownMonitors;
 pub use graphics::{GraphicsAdapter, SelectedAdapter, adapter_ordinals};
 pub use monitors::{DesktopMonitorPatch, TaskbarMonitorPatch, ThresholdsPatch};
@@ -31,6 +35,11 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Escape";
 /// 最小化或在托盘中时提供的采样节奏，毫秒（设置页与引导页提供同一份列表）。
 pub const BACKGROUND_INTERVALS: [u64; 6] = [500, 1000, 2000, 5000, 10_000, 30_000];
 pub const DEFAULT_BACKGROUND_INTERVAL: u64 = 5000;
+/// 任务时间线可选的保存间隔，秒（设置页与校验共用同一份列表）。
+pub const BACKUP_INTERVALS: [u64; 8] = [15, 30, 60, 120, 300, 600, 1800, 3600];
+pub const DEFAULT_BACKUP_INTERVAL: u64 = 3600;
+/// 硬件异常与故障场景启用时的默认兜底保存间隔，秒。
+pub const DEFAULT_BACKUP_FAULT_INTERVAL: u64 = 300;
 
 /// UI 语言：某个语言区域，或 Windows 显示语言。以语言标签存储；本版本不认识
 /// 的（来自更新版 Argus）按 `System` 读取。
@@ -171,6 +180,18 @@ impl From<TrayMenu> for String {
     }
 }
 
+/// 任务时间线的保存模式：按保存间隔持续周期保存，或跟随系统创建还原点、
+/// 卷影副本、系统映像备份以及安全、防火墙设置与硬件设备变动等快照场景触发保存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupMode {
+    /// 按保存间隔周期保存。
+    Continuous,
+    /// 检测到系统快照或变更事件时立即保存，保存间隔作为最长兜底间隔。
+    #[default]
+    SystemEvents,
+}
+
 /// 对托盘设置的修改（`commands::set_tray`）：每项给出的就是改动内容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -291,6 +312,24 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_monitor")]
     pub history_record: RecordGroups,
     pub history_processes: u32,
+    /// 任务时间线的保存模式。
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub backup_mode: BackupMode,
+    /// 任务时间线的保存间隔，秒；取值之一为 `BACKUP_INTERVALS`。
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub backup_interval_secs: u64,
+    /// 硬件异常与故障场景启用时的兜底保存间隔，秒；取值之一为 `BACKUP_INTERVALS`。
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub backup_fault_interval_secs: u64,
+    /// 联动保存启用的触发场景；缺省时全部启用，空列表表示只按保存间隔兜底。
+    #[serde(
+        default = "default_backup_triggers",
+        deserialize_with = "lenient_backup_triggers"
+    )]
+    pub backup_triggers: Vec<BackupTrigger>,
+    /// 用户自定义的事件日志触发来源；空表示不添加自定义来源。
+    #[serde(default, deserialize_with = "lenient_backup_custom_events")]
+    pub backup_custom_events: Vec<CustomBackupEvent>,
     /// 自愿启用的 CPU 传感器；需一次显式启用操作来准备 PawnIO（如需要）。
     pub kernel_sensors: bool,
     /// 仅作提醒。绝不代表已授权安装、替换或采样。
@@ -349,6 +388,11 @@ impl Default for Settings {
             history_dir: None,
             history_record: RecordGroups::default(),
             history_processes: Recording::default().processes,
+            backup_mode: BackupMode::default(),
+            backup_interval_secs: DEFAULT_BACKUP_INTERVAL,
+            backup_fault_interval_secs: DEFAULT_BACKUP_FAULT_INTERVAL,
+            backup_triggers: default_backup_triggers(),
+            backup_custom_events: Vec::new(),
             kernel_sensors: false,
             sensor_setup_pending: false,
             ai_access: false,
@@ -495,6 +539,15 @@ impl Settings {
         if !matches!(self.history_processes, 0 | 20 | 40) {
             self.history_processes = 20;
         }
+        if !BACKUP_INTERVALS.contains(&self.backup_interval_secs) {
+            self.backup_interval_secs = DEFAULT_BACKUP_INTERVAL;
+        }
+        if !BACKUP_INTERVALS.contains(&self.backup_fault_interval_secs) {
+            self.backup_fault_interval_secs = DEFAULT_BACKUP_FAULT_INTERVAL;
+        }
+        self.backup_triggers = normalize_backup_triggers(std::mem::take(&mut self.backup_triggers));
+        self.backup_custom_events =
+            normalize_custom_events(&std::mem::take(&mut self.backup_custom_events));
         if self.history_dir.as_ref().is_some_and(|p| !p.is_absolute()) {
             self.history_dir = None;
         }
@@ -541,6 +594,71 @@ impl Settings {
             tray: Duration::from_millis(self.tray_interval),
         }
     }
+
+    /// 采样器与任务时间线采用的保存策略。
+    pub fn backup_policy(&self) -> crate::sampler::Control {
+        crate::sampler::Control::SetBackupPolicy {
+            mode: self.backup_mode,
+            interval: Duration::from_secs(self.backup_interval_secs),
+            fault_interval: Duration::from_secs(self.backup_fault_interval_secs),
+            triggers: self.backup_triggers.clone(),
+            custom_events: self.backup_custom_events.clone(),
+        }
+    }
+}
+
+fn default_backup_triggers() -> Vec<BackupTrigger> {
+    BackupTrigger::ALL.to_vec()
+}
+
+/// 未知场景名忽略，非数组或格式错误按默认全部启用；显式的空数组保留为空。
+fn lenient_backup_triggers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<BackupTrigger>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    let Some(items) = raw.as_array() else {
+        return Ok(default_backup_triggers());
+    };
+    let mut triggers = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else {
+            continue;
+        };
+        let Ok(trigger) =
+            serde_json::from_value::<BackupTrigger>(serde_json::Value::String(name.to_owned()))
+        else {
+            continue;
+        };
+        if !triggers.contains(&trigger) {
+            triggers.push(trigger);
+        }
+    }
+    Ok(triggers)
+}
+
+/// 非数组按空列表处理；无效条目跳过，重复与超限项按规范化规则处理。
+fn lenient_backup_custom_events<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<CustomBackupEvent>, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    let Some(items) = raw.as_array() else {
+        return Ok(Vec::new());
+    };
+    let events: Vec<CustomBackupEvent> = items
+        .iter()
+        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+        .collect();
+    Ok(normalize_custom_events(&events))
+}
+
+fn normalize_backup_triggers(triggers: Vec<BackupTrigger>) -> Vec<BackupTrigger> {
+    let mut normalized = Vec::new();
+    for trigger in triggers {
+        if !normalized.contains(&trigger) {
+            normalized.push(trigger);
+        }
+    }
+    normalized
 }
 
 /// 不是文本的热键（手工改坏的）按默认值读取，而不是让其他所有设置也一并
@@ -649,6 +767,137 @@ mod tests {
         settings.migrate();
         assert_eq!(settings.hotkey, "Ctrl+Alt+KeyK");
         assert!(settings.hotkey_enabled);
+    }
+
+    #[test]
+    fn backup_policy_defaults_and_corrects_invalid_values() {
+        let settings: Settings = serde_json::from_str(r#"{"closeToTray": false}"#).unwrap();
+        assert_eq!(settings.backup_mode, BackupMode::SystemEvents);
+        assert_eq!(settings.backup_interval_secs, DEFAULT_BACKUP_INTERVAL);
+        assert_eq!(
+            settings.backup_fault_interval_secs,
+            DEFAULT_BACKUP_FAULT_INTERVAL
+        );
+        assert_eq!(settings.backup_triggers, BackupTrigger::ALL.to_vec());
+        assert!(settings.backup_custom_events.is_empty());
+        match settings.backup_policy() {
+            crate::sampler::Control::SetBackupPolicy {
+                mode,
+                interval,
+                fault_interval,
+                ..
+            } => {
+                assert_eq!(mode, BackupMode::SystemEvents);
+                assert_eq!(
+                    interval,
+                    std::time::Duration::from_secs(DEFAULT_BACKUP_INTERVAL)
+                );
+                assert_eq!(
+                    fault_interval,
+                    std::time::Duration::from_secs(DEFAULT_BACKUP_FAULT_INTERVAL)
+                );
+            }
+            _ => panic!("备份策略命令类型不符"),
+        }
+
+        let saved: Settings = serde_json::from_str(
+            r#"{"backupMode": "systemEvents", "backupIntervalSecs": 300, "backupFaultIntervalSecs": 60, "backupTriggers": ["hardwareFault", "restorePoints", "futureScenario", "hardwareFault"]}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.backup_mode, BackupMode::SystemEvents);
+        assert_eq!(saved.backup_interval_secs, 300);
+        assert_eq!(saved.backup_fault_interval_secs, 60);
+        assert_eq!(
+            saved.backup_triggers,
+            vec![BackupTrigger::HardwareFault, BackupTrigger::RestorePoints]
+        );
+        let written = serde_json::to_value(&saved).unwrap();
+        assert_eq!(written["backupMode"], "systemEvents");
+        assert_eq!(written["backupIntervalSecs"], 300);
+        assert_eq!(written["backupFaultIntervalSecs"], 60);
+        assert_eq!(written["backupTriggers"][0], "hardwareFault");
+        assert_eq!(written["backupCustomEvents"], serde_json::json!([]));
+
+        let custom: Settings = serde_json::from_str(
+            r#"{"backupCustomEvents": [{"channel": " Application ", "provider": " MsiInstaller ", "eventIds": [11724, 1033, 1033]}, {"channel": "System"}, {"channel": "System", "provider": "WHEA'", "eventIds": [17]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            custom.backup_custom_events,
+            vec![CustomBackupEvent {
+                channel: "Application".into(),
+                provider: "MsiInstaller".into(),
+                event_ids: vec![1033, 11724],
+            }]
+        );
+        let written_custom = serde_json::to_value(&custom).unwrap();
+        assert_eq!(
+            written_custom["backupCustomEvents"][0]["channel"],
+            "Application"
+        );
+        assert_eq!(written_custom["backupCustomEvents"][0]["eventIds"][0], 1033);
+
+        // 自定义事件非数组或空数组都表示不添加自定义来源。
+        for raw in [
+            r#"{"backupCustomEvents": {}}"#,
+            r#"{"backupCustomEvents": []}"#,
+        ] {
+            let settings: Settings = serde_json::from_str(raw).unwrap();
+            assert!(settings.backup_custom_events.is_empty());
+        }
+        let mut duplicated: Settings = serde_json::from_str(
+            r#"{"backupCustomEvents": [{"channel": "System", "provider": "Service Control Manager", "eventIds": [7045]}, {"channel": "system", "provider": "service control manager", "eventIds": [7045]}]}"#,
+        )
+        .unwrap();
+        duplicated.migrate();
+        assert_eq!(duplicated.backup_custom_events.len(), 1);
+
+        // 显式空列表表示只按保存间隔兜底；非数组按默认全部启用。
+        let disabled: Settings = serde_json::from_str(r#"{"backupTriggers": []}"#).unwrap();
+        assert!(disabled.backup_triggers.is_empty());
+        let malformed_triggers: Settings =
+            serde_json::from_str(r#"{"backupTriggers": "hardwareFault"}"#).unwrap();
+        assert_eq!(
+            malformed_triggers.backup_triggers,
+            BackupTrigger::ALL.to_vec()
+        );
+
+        // 来自更新版本的模式按默认读取，列表里没有的间隔在加载时修正。
+        let mut unknown: Settings = serde_json::from_str(
+            r#"{"backupMode": "scheduled", "backupIntervalSecs": 7, "backupFaultIntervalSecs": 9}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.backup_mode, BackupMode::SystemEvents);
+        unknown.migrate();
+        assert_eq!(unknown.backup_interval_secs, DEFAULT_BACKUP_INTERVAL);
+        assert_eq!(
+            unknown.backup_fault_interval_secs,
+            DEFAULT_BACKUP_FAULT_INTERVAL
+        );
+
+        let mut malformed: Settings = serde_json::from_str(
+            r#"{"backupMode": 3, "backupIntervalSecs": "often", "backupFaultIntervalSecs": "rare"}"#,
+        )
+        .unwrap();
+        malformed.migrate();
+        assert_eq!(malformed.backup_mode, BackupMode::SystemEvents);
+        assert_eq!(malformed.backup_interval_secs, DEFAULT_BACKUP_INTERVAL);
+        assert_eq!(
+            malformed.backup_fault_interval_secs,
+            DEFAULT_BACKUP_FAULT_INTERVAL
+        );
+
+        for secs in BACKUP_INTERVALS {
+            let mut settings = Settings {
+                backup_mode: BackupMode::SystemEvents,
+                backup_interval_secs: secs,
+                backup_fault_interval_secs: secs,
+                ..Settings::default()
+            };
+            settings.migrate();
+            assert_eq!(settings.backup_interval_secs, secs);
+            assert_eq!(settings.backup_fault_interval_secs, secs);
+        }
     }
 
     #[test]

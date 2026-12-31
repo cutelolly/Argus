@@ -40,6 +40,22 @@ impl Desktop {
                 } else if status.is_some_and(service_connected) {
                     self.notify_toast(ToastKind::Success, label("settings.privilege.ready"));
                 }
+                // 丢弃操作前发出的状态读取，避免旧状态晚到后覆盖刚得到的结果；
+                // 再读取一次，让安装、更新、修复或启动后的连接状态立即更新到卡片。
+                self.pending
+                    .retain(|_, pending| pending.cache.as_ref() != Some(&Answer::Privilege));
+                self.request(
+                    AppCommand::PrivilegedServiceStatus,
+                    Some(Answer::Privilege),
+                    RequestMeta::default(),
+                    window,
+                    cx,
+                );
+                if !status.is_some_and(service_connected) {
+                    // 服务可能还在建立连接：让下一轮 tick 再读一次，而不等满 30 秒。
+                    self.last_privilege =
+                        std::time::Instant::now() - std::time::Duration::from_secs(30);
+                }
                 self.request(
                     AppCommand::TaskManagerStatus,
                     Some(Answer::Taskmgr),
@@ -281,6 +297,9 @@ impl Desktop {
                 self.note_service_action_end();
                 self.overlay.privilege_action = None;
                 self.overlay.errors.insert("privilege".into(), failure());
+                // 旧的在途状态读取可能早于这次操作，丢弃后再读当前状态。
+                self.pending
+                    .retain(|_, pending| pending.cache.as_ref() != Some(&Answer::Privilege));
                 self.held.forget(&Answer::Privilege);
                 self.request(
                     AppCommand::PrivilegedServiceStatus,
@@ -421,6 +440,9 @@ impl Desktop {
             "set_ai_access" => self.notify_toast(ToastKind::Error, wrapped("settings.ai.error")),
             "set_background_intervals" => {
                 self.notify_toast(ToastKind::Error, wrapped("settings.data.background.error"))
+            }
+            "set_backup_policy" | "set_backup_triggers" | "set_backup_custom_events" => {
+                self.notify_toast(ToastKind::Error, wrapped("settings.data.backup.error"))
             }
             "set_history_enabled" | "set_history_options" => {
                 self.notify_toast(ToastKind::Error, wrapped("settings.data.history.error"))

@@ -16,7 +16,9 @@ use std::time::Duration;
 use argus_core::rules::ProcessRule;
 
 use crate::app_command::{AppCommand, RequestMeta};
-use crate::settings::{Settings, UpdateChannel, UpdateSource};
+use crate::settings::{
+    BackupMode, BackupTrigger, CustomBackupEvent, Settings, UpdateChannel, UpdateSource,
+};
 
 /// Makes the command that saves a change to a group of settings, from the
 /// settings held as it is sent: none when they hold the change already.
@@ -205,6 +207,53 @@ pub(in crate::frontend) fn background_intervals(away: &'static str, ms: u64) -> 
     })
 }
 
+/// 保存任务时间线的保存模式、保存间隔或故障兜底间隔；`None` 的项保持当前值。
+pub(in crate::frontend) fn backup_policy(
+    mode: Option<BackupMode>,
+    interval_secs: Option<u64>,
+    fault_interval_secs: Option<u64>,
+) -> SettingsEdit {
+    Box::new(move |held: &Settings| {
+        let next_mode = mode.unwrap_or(held.backup_mode);
+        let next_interval = interval_secs.unwrap_or(held.backup_interval_secs);
+        let next_fault = fault_interval_secs.unwrap_or(held.backup_fault_interval_secs);
+        if (next_mode, next_interval, next_fault)
+            == (
+                held.backup_mode,
+                held.backup_interval_secs,
+                held.backup_fault_interval_secs,
+            )
+        {
+            return Err(Held::Same);
+        }
+        Ok(AppCommand::SetBackupPolicy {
+            mode: next_mode,
+            interval_secs: next_interval,
+            fault_interval_secs: next_fault,
+        })
+    })
+}
+
+/// 保存联动保存启用的触发场景；与当前值相同则不发送。
+pub(in crate::frontend) fn backup_triggers(triggers: Vec<BackupTrigger>) -> SettingsEdit {
+    Box::new(move |held: &Settings| {
+        if triggers == held.backup_triggers {
+            return Err(Held::Same);
+        }
+        Ok(AppCommand::SetBackupTriggers { triggers })
+    })
+}
+
+/// 保存自定义事件来源；与当前值相同则不发送。
+pub(in crate::frontend) fn backup_custom_events(events: Vec<CustomBackupEvent>) -> SettingsEdit {
+    Box::new(move |held: &Settings| {
+        if events == held.backup_custom_events {
+            return Err(Held::Same);
+        }
+        Ok(AppCommand::SetBackupCustomEvents { events })
+    })
+}
+
 /// Saves the process rules as `change` changes them.
 pub(in crate::frontend) fn rules(
     change: impl FnOnce(&mut Vec<ProcessRule>) + 'static,
@@ -272,9 +321,9 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        AppCommand, ProcessRule, QUIT_WAIT, Quit, RequestMeta, Settings, SettingsQueue,
-        UpdateChange, UpdateChannel, UpdateSource, add_rule, background_intervals, quit, rules,
-        update_settings,
+        AppCommand, BackupMode, ProcessRule, QUIT_WAIT, Quit, RequestMeta, Settings, SettingsQueue,
+        UpdateChange, UpdateChannel, UpdateSource, add_rule, background_intervals,
+        backup_custom_events, backup_policy, backup_triggers, quit, rules, update_settings,
     };
 
     /// What the host does with the commands made here: each saves its group
@@ -296,6 +345,17 @@ mod tests {
                 settings.minimized_interval = minimized;
                 settings.tray_interval = tray;
             }
+            AppCommand::SetBackupPolicy {
+                mode,
+                interval_secs,
+                fault_interval_secs,
+            } => {
+                settings.backup_mode = mode;
+                settings.backup_interval_secs = interval_secs;
+                settings.backup_fault_interval_secs = fault_interval_secs;
+            }
+            AppCommand::SetBackupTriggers { triggers } => settings.backup_triggers = triggers,
+            AppCommand::SetBackupCustomEvents { events } => settings.backup_custom_events = events,
             AppCommand::SetRules { rules } => settings.rules = rules,
             AppCommand::SetCloseToTray { enabled } => settings.close_to_tray = enabled,
             _ => unreachable!("not a command these tests make"),
@@ -348,6 +408,59 @@ mod tests {
             (held.minimized_interval, held.tray_interval),
             (10_000, 30_000)
         );
+    }
+
+    #[test]
+    fn backup_policy_changes_waiting_together_all_last() {
+        let mut held = Settings::default();
+        let mut queue = SettingsQueue::default();
+        for edit in [
+            backup_policy(Some(BackupMode::Continuous), None, None),
+            backup_policy(None, Some(300), None),
+            backup_policy(None, None, Some(60)),
+        ] {
+            assert!(queue.ask(edit, &held, true).is_none());
+        }
+        assert!(answered(&mut queue, &mut held).is_empty());
+        assert_eq!(held.backup_mode, BackupMode::Continuous);
+        assert_eq!(held.backup_interval_secs, 300);
+        assert_eq!(held.backup_fault_interval_secs, 60);
+        // 与当前值相同则不再发送。
+        assert!(matches!(
+            backup_policy(Some(BackupMode::Continuous), None, None)(&held),
+            Err(super::Held::Same)
+        ));
+        assert!(matches!(
+            backup_triggers(held.backup_triggers.clone())(&held),
+            Err(super::Held::Same)
+        ));
+        let faults = vec![crate::settings::BackupTrigger::HardwareFault];
+        assert!(backup_triggers(faults.clone())(&held).is_ok());
+        carry_out(
+            &mut held,
+            AppCommand::SetBackupTriggers {
+                triggers: faults.clone(),
+            },
+        );
+        assert_eq!(held.backup_triggers, faults);
+
+        assert!(matches!(
+            backup_custom_events(held.backup_custom_events.clone())(&held),
+            Err(super::Held::Same)
+        ));
+        let custom = vec![crate::settings::CustomBackupEvent {
+            channel: "System".into(),
+            provider: "Service Control Manager".into(),
+            event_ids: vec![7045],
+        }];
+        assert!(backup_custom_events(custom.clone())(&held).is_ok());
+        carry_out(
+            &mut held,
+            AppCommand::SetBackupCustomEvents {
+                events: custom.clone(),
+            },
+        );
+        assert_eq!(held.backup_custom_events, custom);
     }
 
     #[test]

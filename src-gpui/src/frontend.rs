@@ -929,11 +929,18 @@ impl Desktop {
                                 this.poll_page(window, cx);
                             }
                             this.prefetch(window, cx);
-                            // The privilege badge follows the service: it may start after Argus.
-                            // An administrator needs no service, but reads its state once:
-                            // a damaged registration is reported whoever runs Argus.
+                            // 特权服务状态跟随服务变化：服务可能在 Argus 启动后才启动。
+                            // 管理员不依赖特权服务，但状态未连接时仍需继续刷新，
+                            // 避免安装或启动后停留在旧状态；连接正常后不再轮询。
+                            let needs_refresh = !this.held.info.elevated
+                                || !this.held.privilege.came()
+                                || this
+                                    .held
+                                    .privilege
+                                    .get()
+                                    .is_none_or(|status| !widgets::service_connected(status));
                             if this.last_privilege.elapsed() >= Duration::from_secs(30)
-                                && (!this.held.info.elevated || !this.held.privilege.came())
+                                && needs_refresh
                             {
                                 this.last_privilege = Instant::now();
                                 this.request(

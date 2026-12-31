@@ -70,7 +70,10 @@
     "pickFailed": "Das Dialogfeld zum Auswählen einer Datei oder eines Ordners konnte nicht geöffnet werden.",
     "invalidInterval": "Dieses Aktualisierungsintervall wird nicht unterstützt",
     "autostartNotInstalled": "Dieses Fenster wurde durch den Task-Manager-Ersatz geöffnet und es wurde kein installiertes Argus gefunden, daher kann „Starten bei der Anmeldung“ hier nicht aktiviert werden. Beenden Sie Argus, führen Sie es direkt aus und schalten Sie es dann ein.",
-    "openSystemToolFailed": "Das Systemtool „{target}“ konnte nicht geöffnet werden."
+    "openSystemToolFailed": "Das Systemtool „{target}“ konnte nicht geöffnet werden.",
+    "invalidBackupCustomEvent": "Ungültige benutzerdefinierte Ereignisregel: Kanal angeben und entweder Anbieter oder mindestens eine Ereignis-ID von 0 bis 65535; Namen dürfen keine Anführungszeichen oder Steuerzeichen enthalten.",
+    "invalidBackupFaultInterval": "Dieses Fallback-Intervall bei Fehlern wird nicht unterstützt",
+    "tooManyBackupCustomEvents": "Es sind höchstens {count} benutzerdefinierte Ereignisregeln erlaubt."
   },
   "updater": {
     "devBuild": "Dev-Builds suchen nicht nach Updates.",

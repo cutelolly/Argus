@@ -67,7 +67,10 @@
     "pickFailed": "파일 또는 폴더를 선택하는 대화 상자를 열지 못했습니다.",
     "invalidInterval": "지원하지 않는 새로 고침 간격입니다.",
     "autostartNotInstalled": "작업 관리자 대체 기능으로 연 창에서는 Argus 설치 버전을 찾지 못해 로그인 시 자동 실행을 켤 수 없습니다. Argus를 종료한 뒤 직접 실행하여 이 기능을 켜세요.",
-    "openSystemToolFailed": "시스템 도구 '{target}'을(를) 열 수 없습니다."
+    "openSystemToolFailed": "시스템 도구 '{target}'을(를) 열 수 없습니다.",
+    "invalidBackupCustomEvent": "사용자 지정 이벤트 규칙이 잘못되었습니다. 채널을 입력하고 공급자 또는 0~65535의 이벤트 ID를 하나 이상 지정하세요. 이름에는 따옴표나 제어 문자를 사용할 수 없습니다.",
+    "invalidBackupFaultInterval": "이 장애 폴백 간격은 지원되지 않습니다",
+    "tooManyBackupCustomEvents": "사용자 지정 이벤트 규칙은 최대 {count}개입니다."
   },
   "updater": {
     "devBuild": "개발 버전은 업데이트를 확인하지 않습니다.",

@@ -351,7 +351,11 @@ fn task_load_summary(task: &TaskView) -> String {
         parts.push(format!("CPU {:.0} s", cpu));
     }
     if mem >= 100 * 1024 * 1024 {
-        parts.push(format!("内存 {}", format_bytes(mem)));
+        parts.push(format!(
+            "{} {}",
+            label("tasksTimeline.memoryShort"),
+            format_bytes(mem)
+        ));
     }
     parts.join(" · ")
 }
@@ -368,7 +372,11 @@ fn process_load_summary(process: &TrackedProcess) -> String {
         parts.push(format!("CPU {:.1} s", cpu));
     }
     if mem >= 50 * 1024 * 1024 {
-        parts.push(format!("内存 {}", format_bytes(mem)));
+        parts.push(format!(
+            "{} {}",
+            label("tasksTimeline.memoryShort"),
+            format_bytes(mem)
+        ));
     }
     parts.join(" · ")
 }

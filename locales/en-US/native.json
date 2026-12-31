@@ -70,7 +70,10 @@
     "pickFailed": "Couldn't open the dialog for choosing a file or folder.",
     "invalidInterval": "This refresh interval isn't supported",
     "autostartNotInstalled": "This window was opened by the Task Manager replacement and no installed Argus was found, so starting at sign-in can't be turned on here. Quit Argus, run it directly, then turn this on.",
-    "openSystemToolFailed": "Could not open the system tool “{target}”."
+    "openSystemToolFailed": "Could not open the system tool “{target}”.",
+    "invalidBackupCustomEvent": "Invalid custom event rule: enter a channel and either a provider or at least one event ID from 0 to 65535; names cannot contain quotes or control characters.",
+    "invalidBackupFaultInterval": "This fault fallback interval is not supported",
+    "tooManyBackupCustomEvents": "Up to {count} custom event rules are allowed."
   },
   "updater": {
     "devBuild": "Dev builds don't check for updates.",

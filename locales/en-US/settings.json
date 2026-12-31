@@ -463,6 +463,58 @@
       "desktop": "The desktop monitor is on: this interval does not apply, and sampling runs every {seconds} s.",
       "taskbar": "The taskbar monitor is on: this interval does not apply, and sampling runs every {seconds} s.",
       "both": "The desktop and taskbar monitors are on: this interval does not apply, and sampling runs every {seconds} s."
+    },
+    "backup": {
+      "mode": {
+        "title": "Backup mode",
+        "desc": "How the task timeline is saved. Continuous saving writes at the save interval. Follow system snapshot events saves at once when Windows creates a restore point, shadow copy or system image backup, or changes security or firewall settings, hardware devices, or other snapshot-triggering state, and otherwise falls back to the save interval.",
+        "continuous": "Continuous",
+        "systemEvents": "Follow system snapshot events"
+      },
+      "interval": {
+        "title": "Save interval",
+        "descContinuous": "The task timeline and its charts are saved at this interval.",
+        "descEvents": "The longest interval without a system snapshot event. When a restore point, shadow copy, system image backup, security or firewall setting change, hardware device change, or similar event is detected, the data is saved at once.",
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min",
+        "hour": "1 hour"
+      },
+      "error": "Couldn't save the backup setting: {error}",
+      "triggers": {
+        "title": "Trigger scenarios",
+        "desc": "System events monitored for linked saving. Turning off a scenario stops immediate saves for it, while the save interval still applies as a fallback; only active in Follow system snapshot events mode.",
+        "restorePoints": "Restore points",
+        "shadowCopies": "Shadow copies",
+        "systemImageBackup": "System image backup",
+        "firewall": "Firewall settings",
+        "security": "Security settings",
+        "hardware": "Hardware device changes",
+        "hardwareFault": "Hardware faults and errors",
+        "serviceInstall": "Service installation",
+        "windowsUpdate": "Windows Update",
+        "applicationInstall": "Application install and uninstall"
+      },
+      "custom": {
+        "title": "Custom events",
+        "desc": "Add any Windows event log channel, provider, or event ID as a trigger for linked saves. Applies only in Follow system snapshot events mode and is independent of the scenario switches above; channel is required, provide a provider or at least one event ID, separate event IDs with commas or spaces, and leave a field empty for no restriction; up to 32 rules.",
+        "channel": "Channel",
+        "channelPlaceholder": "e.g. Application or System",
+        "provider": "Provider",
+        "providerPlaceholder": "e.g. MsiInstaller (optional)",
+        "eventIds": "Event IDs",
+        "eventIdsPlaceholder": "e.g. 1033, 11707 (optional)",
+        "add": "Add",
+        "empty": "No custom events added yet.",
+        "allEvents": "All events",
+        "removeLabel": "Remove custom event {channel}",
+        "invalid": "Invalid custom event rule: enter a channel and either a provider or at least one event ID from 0 to 65535; names cannot contain quotes or control characters.",
+        "limit": "Up to {count} custom event rules are allowed.",
+        "duplicate": "This custom event rule already exists."
+      },
+      "faultInterval": {
+        "title": "Fault fallback interval",
+        "desc": "Fallback save interval when hardware fault triggers are enabled. The shorter of this interval and the save interval is used, so data is not left to crash or power-loss events written only after a restart."
+      }
     }
   },
   "rules": {

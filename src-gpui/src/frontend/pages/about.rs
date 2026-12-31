@@ -298,7 +298,7 @@ impl Desktop {
             .child(line(format!("© 2026 {}", env!("CARGO_PKG_AUTHORS"))))
             // 明确标注 AI 辅助生成来源，不再以隐私为由删除。
             .child(line(
-                "本构建由 AI 辅助生成（DeepSeek / seed / Trae）".to_string(),
+                "本构建由 AI 辅助生成（DeepSeek / seed / Trae）".to_string(), // i18n-ignore：固定构建声明
             ));
         let hero = if narrow {
             hero.child(details).child(mark)

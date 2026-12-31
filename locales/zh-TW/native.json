@@ -67,7 +67,10 @@
     "pickFailed": "無法開啟選擇檔案或資料夾的對話方塊。",
     "invalidInterval": "不支援此重新整理間隔",
     "autostartNotInstalled": "此視窗透過工作管理員取代功能開啟，找不到已安裝的 Argus，無法在此開啟開機啟動。請結束 Argus，直接執行 Argus 後再開啟。",
-    "openSystemToolFailed": "無法開啟系統工具「{target}」。"
+    "openSystemToolFailed": "無法開啟系統工具「{target}」。",
+    "invalidBackupCustomEvent": "自訂事件規則無效：請填寫通道，並提供提供者或至少一個 0–65535 的事件 ID；名稱不能包含引號或控制字元。",
+    "invalidBackupFaultInterval": "不支援此故障兜底間隔",
+    "tooManyBackupCustomEvents": "自訂事件規則最多 {count} 條。"
   },
   "updater": {
     "devBuild": "開發版不檢查更新。",

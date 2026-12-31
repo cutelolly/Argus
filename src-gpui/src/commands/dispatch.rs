@@ -292,6 +292,22 @@ pub fn execute(host: &Host, command: AppCommand) -> Result<AppReply, HostActionE
         AppCommand::SetBackgroundIntervals { minimized, tray } => Ok(AppReply::Settings(
             commands::set_background_intervals(host, minimized, tray)?,
         )),
+        AppCommand::SetBackupPolicy {
+            mode,
+            interval_secs,
+            fault_interval_secs,
+        } => Ok(AppReply::Settings(commands::set_backup_policy(
+            host,
+            mode,
+            interval_secs,
+            fault_interval_secs,
+        )?)),
+        AppCommand::SetBackupTriggers { triggers } => Ok(AppReply::Settings(
+            commands::set_backup_triggers(host, triggers.clone())?,
+        )),
+        AppCommand::SetBackupCustomEvents { events } => Ok(AppReply::Settings(
+            commands::set_backup_custom_events(host, events.clone())?,
+        )),
         AppCommand::SuspendHotkey => {
             commands::suspend_hotkey(host);
             Ok(AppReply::Unit)

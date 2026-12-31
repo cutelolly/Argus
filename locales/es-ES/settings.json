@@ -467,6 +467,58 @@
       "desktop": "El monitor de escritorio está activado: este intervalo no se aplica y el muestreo se realiza cada {seconds} s.",
       "taskbar": "El monitor en la barra de tareas está activado: este intervalo no se aplica y el muestreo se realiza cada {seconds} s.",
       "both": "El monitor de escritorio y el de la barra de tareas están activados: este intervalo no se aplica y el muestreo se realiza cada {seconds} s."
+    },
+    "backup": {
+      "mode": {
+        "title": "Modo de copia de seguridad",
+        "desc": "Cómo se guarda la cronología de tareas. El guardado continuo escribe cada intervalo de guardado. Seguir eventos de instantáneas del sistema guarda al instante cuando Windows crea un punto de restauración, una copia de instantánea o una copia de seguridad de imagen del sistema, o cambia la configuración de seguridad o firewall, dispositivos de hardware u otros estados que activan instantáneas; si no, usa el intervalo de guardado como máximo.",
+        "continuous": "Guardado continuo",
+        "systemEvents": "Seguir eventos de instantáneas del sistema"
+      },
+      "interval": {
+        "title": "Intervalo de guardado",
+        "descContinuous": "La cronología de tareas y sus gráficos se guardan con este intervalo.",
+        "descEvents": "El intervalo máximo sin eventos de instantáneas del sistema. Al detectar un punto de restauración, una copia de instantánea, una copia de seguridad de imagen del sistema, un cambio de configuración de seguridad o firewall, un cambio de dispositivo de hardware o un evento similar, se guarda al instante.",
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min",
+        "hour": "1 hora"
+      },
+      "error": "No se pudo guardar la configuración de copia de seguridad: {error}",
+      "triggers": {
+        "title": "Escenarios de activación",
+        "desc": "Eventos del sistema supervisados para el guardado vinculado. Desactivar un escenario deja de guardar al instante por él, pero el intervalo de guardado sigue como respaldo; solo se aplica en el modo Seguir eventos de instantáneas del sistema.",
+        "restorePoints": "Puntos de restauración",
+        "shadowCopies": "Copias de instantánea",
+        "systemImageBackup": "Copia de seguridad de imagen del sistema",
+        "firewall": "Configuración del firewall",
+        "security": "Configuración de seguridad",
+        "hardware": "Cambios en dispositivos de hardware",
+        "hardwareFault": "Errores y fallos de hardware",
+        "serviceInstall": "Instalación de servicios",
+        "windowsUpdate": "Windows Update",
+        "applicationInstall": "Instalación y desinstalación de aplicaciones"
+      },
+      "custom": {
+        "title": "Eventos personalizados",
+        "desc": "Añada cualquier canal, proveedor o ID de evento del registro de eventos de Windows como desencadenante de guardado vinculado. Solo se aplica en el modo Seguir eventos de instantánea del sistema y es independiente de los interruptores de escenario superiores; el canal es obligatorio, indique un proveedor o al menos un ID de evento, separe los ID con comas o espacios y deje un campo vacío para no restringir; hasta 32 reglas.",
+        "channel": "Canal",
+        "channelPlaceholder": "p. ej. Application o System",
+        "provider": "Proveedor",
+        "providerPlaceholder": "p. ej. MsiInstaller (opcional)",
+        "eventIds": "ID de evento",
+        "eventIdsPlaceholder": "p. ej. 1033, 11707 (opcional)",
+        "add": "Añadir",
+        "empty": "Aún no se han añadido eventos personalizados.",
+        "allEvents": "Todos los eventos",
+        "removeLabel": "Quitar evento personalizado {channel}",
+        "invalid": "Regla de evento personalizado no válida: indique un canal y un proveedor o al menos un ID de evento entre 0 y 65535; los nombres no pueden contener comillas ni caracteres de control.",
+        "limit": "Se permiten como máximo {count} reglas de eventos personalizados.",
+        "duplicate": "Esta regla de evento personalizado ya existe."
+      },
+      "faultInterval": {
+        "title": "Intervalo de respaldo por fallos",
+        "desc": "Intervalo de guardado de respaldo cuando los activadores de fallos de hardware están activados. Se usa el menor entre este intervalo y el intervalo de guardado, para no depender de eventos de bloqueo o corte de energía que solo se escriben tras reiniciar."
+      }
     }
   },
   "rules": {

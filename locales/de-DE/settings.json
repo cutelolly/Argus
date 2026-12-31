@@ -463,6 +463,58 @@
       "desktop": "Die Desktopanzeige ist eingeschaltet: Dieses Intervall gilt derzeit nicht, Daten werden alle {seconds} s erfasst.",
       "taskbar": "Die Taskleistenanzeige ist eingeschaltet: Dieses Intervall gilt derzeit nicht, Daten werden alle {seconds} s erfasst.",
       "both": "Desktop- und Taskleistenanzeige sind eingeschaltet: Dieses Intervall gilt derzeit nicht, Daten werden alle {seconds} s erfasst."
+    },
+    "backup": {
+      "mode": {
+        "title": "Sicherungsmodus",
+        "desc": "Wie die Aufgaben-Zeitachse gespeichert wird. Kontinuierlich speichert im Speicherintervall. System-Snapshot-Ereignissen folgen speichert sofort, wenn Windows einen Wiederherstellungspunkt, eine Schattenkopie oder eine Systemabbildsicherung erstellt oder Sicherheits- bzw. Firewalleinstellungen, Hardwaregeräte oder andere snapshotauslösende Zustände ändert, und verwendet sonst das Speicherintervall als längstes Intervall.",
+        "continuous": "Kontinuierlich",
+        "systemEvents": "System-Snapshot-Ereignissen folgen"
+      },
+      "interval": {
+        "title": "Speicherintervall",
+        "descContinuous": "Die Aufgaben-Zeitachse und ihre Diagramme werden in diesem Intervall gespeichert.",
+        "descEvents": "Das längste Intervall ohne System-Snapshot-Ereignis. Bei einem Wiederherstellungspunkt, einer Schattenkopie, einer Systemabbildsicherung, einer Sicherheits- oder Firewalländerung, einer Hardwaregeräteänderung oder einem ähnlichen Ereignis wird sofort gespeichert.",
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min",
+        "hour": "1 Stunde"
+      },
+      "error": "Sicherungseinstellung konnte nicht gespeichert werden: {error}",
+      "triggers": {
+        "title": "Auslöser-Szenarien",
+        "desc": "Systemereignisse, die für verknüpftes Speichern überwacht werden. Deaktivierte Szenarien lösen nicht mehr sofort aus; das Speicherintervall gilt weiter als Rückfall. Nur im Modus „System-Snapshot-Ereignissen folgen“ aktiv.",
+        "restorePoints": "Wiederherstellungspunkte",
+        "shadowCopies": "Schattenkopien",
+        "systemImageBackup": "Systemabbildsicherung",
+        "firewall": "Firewalleinstellungen",
+        "security": "Sicherheitseinstellungen",
+        "hardware": "Änderungen an Hardwaregeräten",
+        "hardwareFault": "Hardwarefehler und Störungen",
+        "serviceInstall": "Dienstinstallation",
+        "windowsUpdate": "Windows-Update",
+        "applicationInstall": "Anwendungsinstallation und -deinstallation"
+      },
+      "custom": {
+        "title": "Benutzerdefinierte Ereignisse",
+        "desc": "Fügen Sie einen beliebigen Windows-Ereignisprotokollkanal, Anbieter oder eine Ereignis-ID als Auslöser für verbundene Sicherungen hinzu. Gilt nur im Modus „Systemmomentaufnahme-Ereignissen folgen“ und ist unabhängig von den Szenarioschaltern oben; Kanal ist erforderlich, Anbieter oder mindestens eine Ereignis-ID angeben, Ereignis-IDs mit Komma oder Leerzeichen trennen, leere Felder bedeuten keine Einschränkung; maximal 32 Regeln.",
+        "channel": "Kanal",
+        "channelPlaceholder": "z. B. Application oder System",
+        "provider": "Anbieter",
+        "providerPlaceholder": "z. B. MsiInstaller (optional)",
+        "eventIds": "Ereignis-IDs",
+        "eventIdsPlaceholder": "z. B. 1033, 11707 (optional)",
+        "add": "Hinzufügen",
+        "empty": "Noch keine benutzerdefinierten Ereignisse hinzugefügt.",
+        "allEvents": "Alle Ereignisse",
+        "removeLabel": "Benutzerdefiniertes Ereignis {channel} entfernen",
+        "invalid": "Ungültige benutzerdefinierte Ereignisregel: Kanal angeben und entweder Anbieter oder mindestens eine Ereignis-ID von 0 bis 65535; Namen dürfen keine Anführungszeichen oder Steuerzeichen enthalten.",
+        "limit": "Es sind höchstens {count} benutzerdefinierte Ereignisregeln erlaubt.",
+        "duplicate": "Diese benutzerdefinierte Ereignisregel existiert bereits."
+      },
+      "faultInterval": {
+        "title": "Fallback-Intervall bei Fehlern",
+        "desc": "Fallback-Speicherintervall, wenn Hardwarefehler-Auslöser aktiviert sind. Es gilt der kürzere Wert aus diesem Intervall und dem Speicherintervall, damit keine Absturz- oder Stromausfallereignisse abgewartet werden müssen, die erst nach einem Neustart geschrieben werden."
+      }
     }
   },
   "rules": {

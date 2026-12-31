@@ -44,9 +44,10 @@ use crate::preferences::Preferences;
 use crate::sampler::{ClearHistoryError, Control, Sampler, StorageController};
 use crate::settings::transfer::{self, ImportedConfig, TransferError, TransferOp};
 use crate::settings::{
-    BACKGROUND_INTERVALS, DesktopMonitorPatch, GraphicsAdapter, HistoryLeftBehind,
-    HistoryOptionsPatch, Language, Settings, SettingsStore, TaskbarMonitorPatch, Theme,
-    ThresholdsPatch, TrayPatch, Unsaved,
+    BACKGROUND_INTERVALS, BACKUP_INTERVALS, BackupMode, BackupTrigger, CustomBackupEvent,
+    DesktopMonitorPatch, GraphicsAdapter, HistoryLeftBehind, HistoryOptionsPatch, Language,
+    MAX_CUSTOM_EVENT_SOURCES, Settings, SettingsStore, TaskbarMonitorPatch, Theme, ThresholdsPatch,
+    TrayPatch, Unsaved,
 };
 use crate::tasks::TaskError;
 
@@ -1064,6 +1065,83 @@ pub fn set_background_intervals(
     Ok(())
 }
 
+/// 保存任务时间线的保存模式与保存间隔，并立即发送给采样器。
+pub fn set_backup_policy(
+    store: &SettingsStore,
+    sampler: &Sampler,
+    mode: BackupMode,
+    interval_secs: u64,
+    fault_interval_secs: u64,
+) -> Result<(), String> {
+    if !BACKUP_INTERVALS.contains(&interval_secs) {
+        return Err(tr!("host.invalidInterval"));
+    }
+    if !BACKUP_INTERVALS.contains(&fault_interval_secs) {
+        return Err(tr!("host.invalidBackupFaultInterval"));
+    }
+    let saved = store
+        .update(|s| {
+            s.backup_mode = mode;
+            s.backup_interval_secs = interval_secs;
+            s.backup_fault_interval_secs = fault_interval_secs;
+        })
+        .map_err(|e| os_message::io_error(&e))?;
+    sampler.send(saved.backup_policy());
+    Ok(())
+}
+
+/// 保存联动保存启用的触发场景，并立即发送给采样器。
+pub fn set_backup_triggers(
+    store: &SettingsStore,
+    sampler: &Sampler,
+    triggers: Vec<BackupTrigger>,
+) -> Result<(), String> {
+    let mut normalized = Vec::new();
+    for trigger in triggers {
+        if !normalized.contains(&trigger) {
+            normalized.push(trigger);
+        }
+    }
+    let saved = store
+        .update(|s| s.backup_triggers = normalized)
+        .map_err(|e| os_message::io_error(&e))?;
+    sampler.send(saved.backup_policy());
+    Ok(())
+}
+
+/// 保存用户自定义的事件日志触发来源，并立即发送给采样器。
+pub fn set_backup_custom_events(
+    store: &SettingsStore,
+    sampler: &Sampler,
+    events: Vec<CustomBackupEvent>,
+) -> Result<(), String> {
+    if events.len() > MAX_CUSTOM_EVENT_SOURCES {
+        return Err(tr!(
+            "host.tooManyBackupCustomEvents",
+            count = MAX_CUSTOM_EVENT_SOURCES
+        ));
+    }
+    let mut normalized: Vec<CustomBackupEvent> = Vec::with_capacity(events.len());
+    for event in &events {
+        let Some(event) = event.normalized() else {
+            return Err(tr!("host.invalidBackupCustomEvent"));
+        };
+        let duplicate = normalized.iter().any(|known| {
+            known.channel.eq_ignore_ascii_case(&event.channel)
+                && known.provider.eq_ignore_ascii_case(&event.provider)
+                && known.event_ids == event.event_ids
+        });
+        if !duplicate {
+            normalized.push(event);
+        }
+    }
+    let saved = store
+        .update(|s| s.backup_custom_events = normalized)
+        .map_err(|e| os_message::io_error(&e))?;
+    sampler.send(saved.backup_policy());
+    Ok(())
+}
+
 pub fn set_rules(
     store: &SettingsStore,
     sampler: &Sampler,
@@ -2048,6 +2126,157 @@ mod tests {
         fn find_handle_lockers(&self, _: Vec<String>) -> argus_core::handles::HandleReport {
             argus_core::handles::HandleReport::default()
         }
+    }
+
+    #[test]
+    fn backup_policy_is_validated_saved_and_sent_to_the_sampler() {
+        let path = std::env::temp_dir().join(format!(
+            "argus-backup-policy-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sampler = Sampler::from_sender(tx);
+        let store = SettingsStore::load(path.clone());
+        assert!(set_backup_policy(&store, &sampler, BackupMode::SystemEvents, 7, 300).is_err());
+        assert!(set_backup_policy(&store, &sampler, BackupMode::SystemEvents, 300, 7).is_err());
+        assert!(rx.try_recv().is_err());
+        set_backup_policy(&store, &sampler, BackupMode::SystemEvents, 300, 60).unwrap();
+        match rx.try_recv().unwrap() {
+            Control::SetBackupPolicy {
+                mode,
+                interval,
+                fault_interval,
+                triggers,
+                custom_events,
+            } => {
+                assert_eq!(mode, BackupMode::SystemEvents);
+                assert_eq!(interval, Duration::from_secs(300));
+                assert_eq!(fault_interval, Duration::from_secs(60));
+                assert_eq!(triggers, BackupTrigger::ALL.to_vec());
+                assert!(custom_events.is_empty());
+            }
+            _ => panic!("unexpected control"),
+        }
+        set_backup_triggers(
+            &store,
+            &sampler,
+            vec![
+                BackupTrigger::HardwareFault,
+                BackupTrigger::ShadowCopies,
+                BackupTrigger::HardwareFault,
+            ],
+        )
+        .unwrap();
+        match rx.try_recv().unwrap() {
+            Control::SetBackupPolicy {
+                mode,
+                interval,
+                fault_interval,
+                triggers,
+                custom_events,
+            } => {
+                assert_eq!(mode, BackupMode::SystemEvents);
+                assert_eq!(interval, Duration::from_secs(300));
+                assert_eq!(fault_interval, Duration::from_secs(60));
+                assert_eq!(
+                    triggers,
+                    vec![BackupTrigger::HardwareFault, BackupTrigger::ShadowCopies]
+                );
+                assert!(custom_events.is_empty());
+            }
+            _ => panic!("unexpected control"),
+        }
+        let custom = CustomBackupEvent {
+            channel: " System ".into(),
+            provider: " Service Control Manager ".into(),
+            event_ids: vec![7045, 7045],
+        };
+        set_backup_custom_events(
+            &store,
+            &sampler,
+            vec![
+                custom.clone(),
+                CustomBackupEvent {
+                    channel: "system".into(),
+                    provider: "service control manager".into(),
+                    event_ids: vec![7045],
+                },
+            ],
+        )
+        .unwrap();
+        match rx.try_recv().unwrap() {
+            Control::SetBackupPolicy {
+                mode,
+                triggers,
+                custom_events,
+                ..
+            } => {
+                assert_eq!(mode, BackupMode::SystemEvents);
+                assert_eq!(
+                    triggers,
+                    vec![BackupTrigger::HardwareFault, BackupTrigger::ShadowCopies]
+                );
+                assert_eq!(
+                    custom_events,
+                    vec![CustomBackupEvent {
+                        channel: "System".into(),
+                        provider: "Service Control Manager".into(),
+                        event_ids: vec![7045],
+                    }]
+                );
+            }
+            _ => panic!("unexpected control"),
+        }
+        for invalid in [
+            CustomBackupEvent {
+                channel: "System".into(),
+                ..Default::default()
+            },
+            CustomBackupEvent {
+                channel: "System".into(),
+                provider: "WHEA' or '1".into(),
+                event_ids: vec![17],
+            },
+            CustomBackupEvent {
+                channel: "System".into(),
+                provider: "WHEA".into(),
+                event_ids: vec![65_536],
+            },
+        ] {
+            assert!(set_backup_custom_events(&store, &sampler, vec![invalid]).is_err());
+            assert!(rx.try_recv().is_err());
+        }
+        let too_many: Vec<CustomBackupEvent> = (0..=MAX_CUSTOM_EVENT_SOURCES)
+            .map(|index| CustomBackupEvent {
+                channel: "Application".into(),
+                provider: format!("Provider{index}"),
+                event_ids: vec![index as u32],
+            })
+            .collect();
+        assert!(set_backup_custom_events(&store, &sampler, too_many).is_err());
+        assert!(rx.try_recv().is_err());
+
+        let saved = SettingsStore::load(path.clone()).get();
+        assert_eq!(saved.backup_mode, BackupMode::SystemEvents);
+        assert_eq!(saved.backup_interval_secs, 300);
+        assert_eq!(saved.backup_fault_interval_secs, 60);
+        assert_eq!(
+            saved.backup_triggers,
+            vec![BackupTrigger::HardwareFault, BackupTrigger::ShadowCopies]
+        );
+        assert_eq!(
+            saved.backup_custom_events,
+            vec![CustomBackupEvent {
+                channel: "System".into(),
+                provider: "Service Control Manager".into(),
+                event_ids: vec![7045],
+            }]
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

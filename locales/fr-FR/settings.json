@@ -467,6 +467,58 @@
       "desktop": "Le moniteur de bureau est activé : cet intervalle ne s’applique pas, l’échantillonnage a lieu toutes les {seconds} s.",
       "taskbar": "Le moniteur de barre des tâches est activé : cet intervalle ne s’applique pas, l’échantillonnage a lieu toutes les {seconds} s.",
       "both": "Les moniteurs de bureau et de barre des tâches sont activés : cet intervalle ne s’applique pas, l’échantillonnage a lieu toutes les {seconds} s."
+    },
+    "backup": {
+      "mode": {
+        "title": "Mode de sauvegarde",
+        "desc": "Comment la chronologie des tâches est enregistrée. L'enregistrement continu écrit à l'intervalle d'enregistrement. Suivre les événements d'instantanés système enregistre immédiatement quand Windows crée un point de restauration, une copie instantanée ou une sauvegarde d'image système, ou modifie les paramètres de sécurité ou de pare-feu, les périphériques matériels ou d'autres états déclenchant un instantané, et utilise sinon l'intervalle d'enregistrement comme maximum.",
+        "continuous": "Enregistrement continu",
+        "systemEvents": "Suivre les événements d'instantanés système"
+      },
+      "interval": {
+        "title": "Intervalle d'enregistrement",
+        "descContinuous": "La chronologie des tâches et ses graphiques sont enregistrés à cet intervalle.",
+        "descEvents": "L'intervalle maximal sans événement d'instantané système. Lorsqu'un point de restauration, une copie instantanée, une sauvegarde d'image système, une modification des paramètres de sécurité ou de pare-feu, un changement de périphérique matériel ou un événement similaire est détecté, l'enregistrement est immédiat.",
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min",
+        "hour": "1 heure"
+      },
+      "error": "Impossible d'enregistrer le paramètre de sauvegarde : {error}",
+      "triggers": {
+        "title": "Scénarios de déclenchement",
+        "desc": "Événements système surveillés pour l'enregistrement lié. Désactiver un scénario empêche l'enregistrement immédiat pour celui-ci, tout en conservant l'intervalle comme secours ; actif uniquement en mode Suivre les événements d'instantanés système.",
+        "restorePoints": "Points de restauration",
+        "shadowCopies": "Copies instantanées",
+        "systemImageBackup": "Sauvegarde d'image système",
+        "firewall": "Paramètres du pare-feu",
+        "security": "Paramètres de sécurité",
+        "hardware": "Changements de périphériques matériels",
+        "hardwareFault": "Erreurs et pannes matérielles",
+        "serviceInstall": "Installation de services",
+        "windowsUpdate": "Windows Update",
+        "applicationInstall": "Installation et désinstallation d'applications"
+      },
+      "custom": {
+        "title": "Événements personnalisés",
+        "desc": "Ajoutez n’importe quel canal, fournisseur ou ID d’événement du journal d’événements Windows comme déclencheur de sauvegarde liée. S’applique uniquement en mode Suivre les événements d’instantané système et est indépendant des interrupteurs de scénario ci-dessus ; le canal est obligatoire, indiquez un fournisseur ou au moins un ID d’événement, séparez les ID par des virgules ou des espaces, laissez un champ vide pour ne pas restreindre ; jusqu’à 32 règles.",
+        "channel": "Canal",
+        "channelPlaceholder": "ex. Application ou System",
+        "provider": "Fournisseur",
+        "providerPlaceholder": "ex. MsiInstaller (facultatif)",
+        "eventIds": "ID d’événement",
+        "eventIdsPlaceholder": "ex. 1033, 11707 (facultatif)",
+        "add": "Ajouter",
+        "empty": "Aucun événement personnalisé ajouté pour le moment.",
+        "allEvents": "Tous les événements",
+        "removeLabel": "Supprimer l’événement personnalisé {channel}",
+        "invalid": "Règle d’événement personnalisée non valide : saisissez un canal et un fournisseur ou au moins un ID d’événement compris entre 0 et 65535 ; les noms ne peuvent pas contenir de guillemets ni de caractères de contrôle.",
+        "limit": "Jusqu’à {count} règles d’événement personnalisées sont autorisées.",
+        "duplicate": "Cette règle d’événement personnalisée existe déjà."
+      },
+      "faultInterval": {
+        "title": "Intervalle de secours en cas de panne",
+        "desc": "Intervalle d’enregistrement de secours lorsque les déclencheurs de panne matérielle sont activés. Le plus court entre cet intervalle et l’intervalle d’enregistrement est utilisé, afin de ne pas dépendre des événements de plantage ou de coupure de courant écrits seulement après un redémarrage."
+      }
     }
   },
   "rules": {

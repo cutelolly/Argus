@@ -71,7 +71,10 @@
     "pickFailed": "Impossible d’ouvrir la boîte de dialogue de sélection d’un fichier ou d’un dossier.",
     "invalidInterval": "Cet intervalle d’actualisation n’est pas pris en charge",
     "autostartNotInstalled": "Cette fenêtre a été ouverte par le remplacement du Gestionnaire des tâches, mais aucune installation d’Argus n’a été trouvée. Le lancement à l’ouverture de session ne peut pas être activé ici. Quittez Argus, lancez-le directement, puis activez cette option.",
-    "openSystemToolFailed": "Impossible d’ouvrir l’outil système « {target} »."
+    "openSystemToolFailed": "Impossible d’ouvrir l’outil système « {target} ».",
+    "invalidBackupCustomEvent": "Règle d’événement personnalisée non valide : saisissez un canal et un fournisseur ou au moins un ID d’événement compris entre 0 et 65535 ; les noms ne peuvent pas contenir de guillemets ni de caractères de contrôle.",
+    "invalidBackupFaultInterval": "Cet intervalle de secours en cas de panne n’est pas pris en charge",
+    "tooManyBackupCustomEvents": "Jusqu’à {count} règles d’événement personnalisées sont autorisées."
   },
   "updater": {
     "devBuild": "Les versions de développement ne vérifient pas les mises à jour.",

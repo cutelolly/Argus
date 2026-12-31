@@ -67,7 +67,10 @@
     "pickFailed": "无法打开选择文件或文件夹的对话框。",
     "invalidInterval": "不支持此刷新间隔",
     "autostartNotInstalled": "此窗口由任务管理器替换打开，未找到已安装的 Argus，无法在此开启开机启动。请退出 Argus，直接运行 Argus 后再开启。",
-    "openSystemToolFailed": "无法打开系统工具「{target}」。"
+    "openSystemToolFailed": "无法打开系统工具「{target}」。",
+    "invalidBackupCustomEvent": "自定义事件规则无效：请填写通道，并提供提供程序或至少一个 0–65535 的事件 ID；名称不能包含引号或控制字符。",
+    "invalidBackupFaultInterval": "不支持此故障兜底间隔",
+    "tooManyBackupCustomEvents": "自定义事件规则最多 {count} 条。"
   },
   "updater": {
     "devBuild": "开发版不检查更新。",

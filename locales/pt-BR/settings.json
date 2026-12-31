@@ -467,6 +467,58 @@
       "desktop": "O monitor da área de trabalho está ativado: este intervalo não se aplica e a amostragem ocorre a cada {seconds} s.",
       "taskbar": "O monitor da barra de tarefas está ativado: este intervalo não se aplica e a amostragem ocorre a cada {seconds} s.",
       "both": "Os monitores da área de trabalho e da barra de tarefas estão ativados: este intervalo não se aplica e a amostragem ocorre a cada {seconds} s."
+    },
+    "backup": {
+      "mode": {
+        "title": "Modo de backup",
+        "desc": "Como a linha do tempo de tarefas é salva. O salvamento contínuo grava no intervalo de salvamento. Seguir eventos de instantâneos do sistema salva na hora quando o Windows cria um ponto de restauração, uma cópia de sombra ou um backup de imagem do sistema, ou altera configurações de segurança ou firewall, dispositivos de hardware ou outros estados que acionam instantâneos, e usa o intervalo de salvamento como máximo no restante.",
+        "continuous": "Salvamento contínuo",
+        "systemEvents": "Seguir eventos de instantâneos do sistema"
+      },
+      "interval": {
+        "title": "Intervalo de salvamento",
+        "descContinuous": "A linha do tempo de tarefas e seus gráficos são salvos neste intervalo.",
+        "descEvents": "O intervalo máximo sem eventos de instantâneos do sistema. Quando um ponto de restauração, uma cópia de sombra, um backup de imagem do sistema, uma alteração de configuração de segurança ou firewall, uma alteração de dispositivo de hardware ou um evento semelhante é detectado, os dados são salvos na hora.",
+        "seconds": "{seconds} s",
+        "minutes": "{minutes} min",
+        "hour": "1 hora"
+      },
+      "error": "Não foi possível salvar a configuração de backup: {error}",
+      "triggers": {
+        "title": "Cenários de disparo",
+        "desc": "Eventos do sistema monitorados para o salvamento vinculado. Desativar um cenário impede o salvamento imediato por ele, mas o intervalo de salvamento continua como reserva; ativo apenas no modo Seguir eventos de instantâneos do sistema.",
+        "restorePoints": "Pontos de restauração",
+        "shadowCopies": "Cópias de sombra",
+        "systemImageBackup": "Backup de imagem do sistema",
+        "firewall": "Configurações do firewall",
+        "security": "Configurações de segurança",
+        "hardware": "Alterações de dispositivos de hardware",
+        "hardwareFault": "Erros e falhas de hardware",
+        "serviceInstall": "Instalação de serviços",
+        "windowsUpdate": "Windows Update",
+        "applicationInstall": "Instalação e desinstalação de aplicativos"
+      },
+      "custom": {
+        "title": "Eventos personalizados",
+        "desc": "Adicione qualquer canal, provedor ou ID de evento do log de eventos do Windows como gatilho de salvamento vinculado. Aplica-se apenas no modo Seguir eventos de instantâneo do sistema e é independente das chaves de cenário acima; o canal é obrigatório, informe um provedor ou pelo menos um ID de evento, separe os IDs por vírgulas ou espaços e deixe um campo vazio para não restringir; até 32 regras.",
+        "channel": "Canal",
+        "channelPlaceholder": "ex.: Application ou System",
+        "provider": "Provedor",
+        "providerPlaceholder": "ex.: MsiInstaller (opcional)",
+        "eventIds": "IDs de evento",
+        "eventIdsPlaceholder": "ex.: 1033, 11707 (opcional)",
+        "add": "Adicionar",
+        "empty": "Nenhum evento personalizado adicionado ainda.",
+        "allEvents": "Todos os eventos",
+        "removeLabel": "Remover evento personalizado {channel}",
+        "invalid": "Regra de evento personalizada inválida: informe um canal e um provedor ou pelo menos um ID de evento entre 0 e 65535; nomes não podem conter aspas ou caracteres de controle.",
+        "limit": "São permitidas até {count} regras de evento personalizadas.",
+        "duplicate": "Esta regra de evento personalizada já existe."
+      },
+      "faultInterval": {
+        "title": "Intervalo de reserva para falhas",
+        "desc": "Intervalo de salvamento de reserva quando os gatilhos de falha de hardware estão ativados. Usa-se o menor entre este intervalo e o intervalo de salvamento, para não depender de eventos de travamento ou queda de energia gravados apenas após reiniciar."
+      }
     }
   },
   "rules": {

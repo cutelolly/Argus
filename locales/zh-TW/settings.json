@@ -429,6 +429,58 @@
       "desktop": "桌面監控已開啟，此間隔暫不生效，實際每 {seconds} 秒取樣。",
       "taskbar": "工作列監控已開啟，此間隔暫不生效，實際每 {seconds} 秒取樣。",
       "both": "桌面監控與工作列監控已開啟，此間隔暫不生效，實際每 {seconds} 秒取樣。"
+    },
+    "backup": {
+      "mode": {
+        "title": "備份模式",
+        "desc": "任務時間軸的儲存方式。持續儲存依儲存間隔週期寫入；跟隨系統快照事件會在系統建立還原點、陰影複本或系統映像備份，以及變更安全性或防火牆設定、硬體裝置變動等會觸發快照的情境時立即儲存，其餘時間依儲存間隔作為最長間隔。",
+        "continuous": "持續儲存",
+        "systemEvents": "跟隨系統快照事件"
+      },
+      "interval": {
+        "title": "儲存間隔",
+        "descContinuous": "任務時間軸與曲線依此間隔週期儲存。",
+        "descEvents": "沒有系統快照事件時的最長間隔。偵測到還原點、陰影複本、系統映像備份、安全性或防火牆設定變更、硬體裝置變動等事件時立即儲存。",
+        "seconds": "{seconds} 秒",
+        "minutes": "{minutes} 分鐘",
+        "hour": "1 小時"
+      },
+      "error": "無法儲存備份設定：{error}",
+      "triggers": {
+        "title": "觸發情境",
+        "desc": "聯動儲存監聽的系統事件。關閉某個情境後不再因該情境立即儲存，仍依儲存間隔作為最長間隔；僅在跟隨系統快照事件模式下生效。",
+        "restorePoints": "系統還原點",
+        "shadowCopies": "陰影複本",
+        "systemImageBackup": "系統映像備份",
+        "firewall": "防火牆設定",
+        "security": "安全性設定",
+        "hardware": "硬體裝置變動",
+        "hardwareFault": "硬體異常與故障",
+        "serviceInstall": "服務安裝",
+        "windowsUpdate": "Windows 更新",
+        "applicationInstall": "應用程式安裝與解除安裝"
+      },
+      "custom": {
+        "title": "自訂事件",
+        "desc": "新增任意 Windows 事件記錄通道、提供者或事件 ID 作為聯動儲存的觸發來源。僅在跟隨系統快照事件模式下生效，與上方場景開關相互獨立；通道必填，提供者與事件 ID 至少填寫一項，事件 ID 可用逗號或空格分隔，留空表示不限；最多 32 條。",
+        "channel": "通道",
+        "channelPlaceholder": "例如 Application 或 System",
+        "provider": "提供者",
+        "providerPlaceholder": "例如 MsiInstaller（可留空）",
+        "eventIds": "事件 ID",
+        "eventIdsPlaceholder": "例如 1033, 11707（可留空）",
+        "add": "新增",
+        "empty": "尚未新增自訂事件。",
+        "allEvents": "全部事件",
+        "removeLabel": "刪除自訂事件 {channel}",
+        "invalid": "自訂事件規則無效：請填寫通道，並提供提供者或至少一個 0–65535 的事件 ID；名稱不能包含引號或控制字元。",
+        "limit": "自訂事件規則最多 {count} 條。",
+        "duplicate": "該自訂事件規則已存在。"
+      },
+      "faultInterval": {
+        "title": "故障兜底間隔",
+        "desc": "啟用硬體異常與故障場景時的兜底儲存間隔。此間隔與儲存間隔取較短者，避免依賴重新啟動後才寫入的當機或斷電事件。"
+      }
     }
   },
   "rules": {

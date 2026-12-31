@@ -3,9 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(any(windows, test))]
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 #[cfg(any(windows, test))]
 use std::time::Instant;
@@ -156,6 +154,14 @@ pub enum Control {
         minimized: Duration,
         tray: Duration,
     },
+    /// 任务时间线的保存策略：保存模式、保存间隔、启用的触发场景与自定义事件来源。
+    SetBackupPolicy {
+        mode: crate::settings::BackupMode,
+        interval: Duration,
+        fault_interval: Duration,
+        triggers: Vec<crate::settings::BackupTrigger>,
+        custom_events: Vec<crate::settings::CustomBackupEvent>,
+    },
     SetKernelSensors(bool),
     /// 哪些进程行携带可选列和详情面板才显示的计数器。使用 `fill` 时，新加入的
     /// 行会立即采样，而非等待一个间隔后。
@@ -187,6 +193,133 @@ pub enum Control {
         WatchAction,
         Sender<Result<Option<WatchView>, WatchError>>,
     ),
+}
+
+/// 系统备份事件监听：后台线程增量轮询事件日志，检测到事件时置位标记，
+/// 采样线程在下一拍读取并清除。仅在跟随系统备份事件模式下运行。
+#[cfg(any(windows, test))]
+struct BackupEvents {
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 待处理事件优先级：0 无、1 普通、2 关键硬件故障。
+    detected: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    triggers: std::sync::Arc<std::sync::Mutex<Vec<crate::settings::BackupTrigger>>>,
+    custom_events: std::sync::Arc<std::sync::Mutex<Vec<crate::settings::CustomBackupEvent>>>,
+    rebuild: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: Option<Sender<()>>,
+}
+
+#[cfg(any(windows, test))]
+impl BackupEvents {
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+        let enabled = std::sync::Arc::new(AtomicBool::new(false));
+        let detected = std::sync::Arc::new(AtomicU8::new(0));
+        let triggers = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::settings::BackupTrigger::ALL.to_vec(),
+        ));
+        let custom_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rebuild = std::sync::Arc::new(AtomicBool::new(false));
+        let (wake, woken) = mpsc::channel::<()>();
+        let thread_enabled = enabled.clone();
+        let thread_detected = detected.clone();
+        let thread_triggers = triggers.clone();
+        let thread_custom_events = custom_events.clone();
+        let thread_rebuild = rebuild.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("argus-backup-events".into())
+            .spawn(move || {
+                let mut watcher: Option<argus_core::system_backup::SystemBackupWatcher> = None;
+                loop {
+                    if thread_rebuild.swap(false, Ordering::AcqRel) {
+                        watcher = None;
+                    }
+                    if !thread_enabled.load(Ordering::Acquire) {
+                        watcher = None;
+                        thread_detected.store(0, Ordering::Release);
+                        match woken.recv() {
+                            Ok(()) => continue,
+                            Err(_) => return,
+                        }
+                    }
+                    if watcher.is_none() {
+                        let selected = thread_triggers
+                            .lock()
+                            .map(|triggers| triggers.clone())
+                            .unwrap_or_else(|_| crate::settings::BackupTrigger::ALL.to_vec());
+                        let custom = thread_custom_events
+                            .lock()
+                            .map(|events| events.clone())
+                            .unwrap_or_default();
+                        let mut fresh =
+                            argus_core::system_backup::SystemBackupWatcher::new_with_config(
+                                &selected, &custom,
+                            );
+                        fresh.baseline();
+                        watcher = Some(fresh);
+                    }
+                    let mut wait = argus_core::system_backup::POLL_INTERVAL;
+                    if let Some(current) = watcher.as_mut() {
+                        if let Some(urgency) = current.poll_event() {
+                            let value = match urgency {
+                                argus_core::system_backup::BackupEventUrgency::Normal => 1,
+                                argus_core::system_backup::BackupEventUrgency::Fault => 2,
+                            };
+                            thread_detected.fetch_max(value, Ordering::AcqRel);
+                        }
+                        wait = current.recommended_poll_interval();
+                    }
+                    match woken.recv_timeout(wait) {
+                        Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })
+        {
+            log::warn!("system backup events: listener unavailable: {error}");
+        }
+        Self {
+            enabled,
+            detected,
+            triggers,
+            custom_events,
+            rebuild,
+            wake: Some(wake),
+        }
+    }
+
+    /// 应用保存模式与触发场景：仅事件模式启用监听，场景变化时重建监听器。
+    fn configure(
+        &self,
+        mode: crate::settings::BackupMode,
+        triggers: Vec<crate::settings::BackupTrigger>,
+        custom_events: Vec<crate::settings::CustomBackupEvent>,
+    ) {
+        use std::sync::atomic::Ordering;
+        if let Ok(mut stored) = self.triggers.lock() {
+            *stored = triggers;
+        }
+        if let Ok(mut stored) = self.custom_events.lock() {
+            *stored = custom_events;
+        }
+        let enabled = mode == crate::settings::BackupMode::SystemEvents;
+        self.enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            self.detected.store(0, Ordering::Release);
+        }
+        self.rebuild.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            let _ = wake.send(());
+        }
+    }
+
+    /// 读取并清除事件标记，返回最高优先级的事件类型。
+    fn take(&self) -> Option<argus_core::system_backup::BackupEventUrgency> {
+        match self.detected.swap(0, std::sync::atomic::Ordering::AcqRel) {
+            2 => Some(argus_core::system_backup::BackupEventUrgency::Fault),
+            1 => Some(argus_core::system_backup::BackupEventUrgency::Normal),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -549,6 +682,13 @@ impl Sampler {
                 // 立即采样和延迟处理的操作都需要一次被接受的操作后进程查询，
                 // 它们的刷新才算结束。
                 let mut owed = None;
+                let backup_events = BackupEvents::start();
+                let mut backup_mode = crate::settings::BackupMode::default();
+                let mut backup_interval =
+                    Duration::from_secs(crate::settings::DEFAULT_BACKUP_INTERVAL);
+                let mut backup_fault_interval =
+                    Duration::from_secs(crate::settings::DEFAULT_BACKUP_FAULT_INTERVAL);
+                let mut backup_triggers = crate::settings::BackupTrigger::ALL.to_vec();
 
                 loop {
                     // 对关闭和存储屏障保持响应，但在显示器关闭时不为过期节拍
@@ -591,6 +731,32 @@ impl Sampler {
                         }) => {
                             (minimized, tray) = (m, t);
                             schedule.restart(cadence(state, paused, interval, minimized, tray));
+                            continue;
+                        }
+                        Ok(Control::SetBackupPolicy {
+                            mode,
+                            interval,
+                            fault_interval,
+                            triggers,
+                            custom_events,
+                        }) => {
+                            backup_mode = mode;
+                            backup_interval = interval;
+                            backup_fault_interval = fault_interval;
+                            backup_triggers = triggers.clone();
+                            let fault_enabled =
+                                triggers.contains(&crate::settings::BackupTrigger::HardwareFault);
+                            backup_events.configure(mode, triggers, custom_events);
+                            if let Some(tasks) = &tasks
+                                && let Ok(mut timeline) = tasks.lock()
+                            {
+                                timeline.configure_save_policy(
+                                    mode,
+                                    interval,
+                                    fault_interval,
+                                    fault_enabled,
+                                );
+                            }
                             continue;
                         }
                         Ok(Control::SetPaused(p)) => {
@@ -638,6 +804,16 @@ impl Sampler {
                             continue;
                         }
                         Ok(Control::Tasks(TaskControl::Install(handle))) => {
+                            let fault_enabled = backup_triggers
+                                .contains(&crate::settings::BackupTrigger::HardwareFault);
+                            if let Ok(mut timeline) = handle.lock() {
+                                timeline.configure_save_policy(
+                                    backup_mode,
+                                    backup_interval,
+                                    backup_fault_interval,
+                                    fault_enabled,
+                                );
+                            }
                             tasks = Some(handle);
                             continue;
                         }
@@ -774,11 +950,18 @@ impl Sampler {
                             (event.pid, event.at, kind, event.path)
                         })
                         .collect();
+                    let backup_event = backup_events.take();
                     if let Some(tasks) = &tasks
                         && let Ok(mut timeline) = tasks.lock()
                     {
                         timeline.observe(&snapshot);
                         timeline.observe_file_events(&snapshot, &file_events);
+                        if let Some(urgency) = backup_event
+                            && backup_mode == crate::settings::BackupMode::SystemEvents
+                        {
+                            timeline.save_for_system_backup(urgency);
+                        }
+                        timeline.flush_save_schedule();
                     }
                     SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let pid = std::process::id();
@@ -917,6 +1100,44 @@ impl StorageController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_event_listener_follows_the_policy_and_clears_the_flag() {
+        use crate::settings::BackupMode;
+        use std::sync::atomic::Ordering;
+        let events = BackupEvents::start();
+        assert!(!events.enabled.load(Ordering::Acquire));
+        events.detected.store(1, Ordering::Release);
+        assert_eq!(
+            events.take(),
+            Some(argus_core::system_backup::BackupEventUrgency::Normal)
+        );
+        assert!(events.take().is_none());
+        events.detected.store(2, Ordering::Release);
+        assert_eq!(
+            events.take(),
+            Some(argus_core::system_backup::BackupEventUrgency::Fault)
+        );
+        assert!(events.take().is_none());
+        let custom = crate::settings::CustomBackupEvent {
+            channel: "System".into(),
+            provider: "Service Control Manager".into(),
+            event_ids: vec![7045],
+        };
+        events.configure(
+            BackupMode::SystemEvents,
+            vec![crate::settings::BackupTrigger::HardwareFault],
+            vec![custom.clone()],
+        );
+        assert!(events.enabled.load(Ordering::Acquire));
+        assert_eq!(
+            *events.triggers.lock().unwrap(),
+            vec![crate::settings::BackupTrigger::HardwareFault]
+        );
+        assert_eq!(*events.custom_events.lock().unwrap(), vec![custom]);
+        events.configure(BackupMode::Continuous, Vec::new(), Vec::new());
+        assert!(!events.enabled.load(Ordering::Acquire));
+    }
 
     #[test]
     fn local_network_starts_after_the_first_successful_delivery() {

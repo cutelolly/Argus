@@ -451,6 +451,58 @@
       "desktop": "桌面监控已开启，此间隔暂不生效，实际每 {seconds} 秒采样。",
       "taskbar": "任务栏监控已开启，此间隔暂不生效，实际每 {seconds} 秒采样。",
       "both": "桌面监控与任务栏监控已开启，此间隔暂不生效，实际每 {seconds} 秒采样。"
+    },
+    "backup": {
+      "mode": {
+        "title": "备份模式",
+        "desc": "任务时间线的保存方式。持续保存按保存间隔周期写入；跟随系统快照事件在系统创建还原点、卷影副本或系统映像备份，以及更改安全或防火墙设置、硬件设备变动等会触发快照的场景时立即保存，其余时间按保存间隔兜底。",
+        "continuous": "持续保存",
+        "systemEvents": "跟随系统快照事件"
+      },
+      "interval": {
+        "title": "保存间隔",
+        "descContinuous": "任务时间线与曲线按此间隔周期保存。",
+        "descEvents": "无系统快照事件时的最长兜底间隔。检测到还原点、卷影副本、系统映像备份、安全或防火墙设置更改、硬件设备变动等事件时立即保存。",
+        "seconds": "{seconds} 秒",
+        "minutes": "{minutes} 分钟",
+        "hour": "1 小时"
+      },
+      "error": "无法保存备份设置：{error}",
+      "triggers": {
+        "title": "触发场景",
+        "desc": "联动保存监听的系统事件。关闭某个场景后不再因该场景立即保存，仍按保存间隔兜底；仅在跟随系统快照事件模式下生效。",
+        "restorePoints": "系统还原点",
+        "shadowCopies": "卷影副本",
+        "systemImageBackup": "系统映像备份",
+        "firewall": "防火墙设置",
+        "security": "安全设置",
+        "hardware": "硬件设备变动",
+        "hardwareFault": "硬件异常与故障",
+        "serviceInstall": "服务安装",
+        "windowsUpdate": "Windows 更新",
+        "applicationInstall": "应用安装与卸载"
+      },
+      "custom": {
+        "title": "自定义事件",
+        "desc": "添加任意 Windows 事件日志通道、提供程序或事件 ID 作为联动保存的触发来源。仅在跟随系统快照事件模式下生效，与上方场景开关相互独立；通道必填，提供程序与事件 ID 至少填写一项，事件 ID 可用逗号或空格分隔，留空表示不限；最多 32 条。",
+        "channel": "通道",
+        "channelPlaceholder": "例如 Application 或 System",
+        "provider": "提供程序",
+        "providerPlaceholder": "例如 MsiInstaller（可留空）",
+        "eventIds": "事件 ID",
+        "eventIdsPlaceholder": "例如 1033, 11707（可留空）",
+        "add": "添加",
+        "empty": "尚未添加自定义事件。",
+        "allEvents": "全部事件",
+        "removeLabel": "删除自定义事件 {channel}",
+        "invalid": "自定义事件规则无效：请填写通道，并提供提供程序或至少一个 0–65535 的事件 ID；名称不能包含引号或控制字符。",
+        "limit": "自定义事件规则最多 {count} 条。",
+        "duplicate": "该自定义事件规则已存在。"
+      },
+      "faultInterval": {
+        "title": "故障兜底间隔",
+        "desc": "启用硬件异常与故障场景时的兜底保存间隔。该间隔与保存间隔取较短者，避免依赖重启后才写入的崩溃或断电事件。"
+      }
     }
   },
   "rules": {

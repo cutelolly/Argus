@@ -77,6 +77,7 @@
   - [磁盘详情接口](architecture/core/disk-details.md)：调用流程、返回项、NVMe 与 ATA 查询，以及健康状态的判定
 - [原生宿主](architecture/host.md)：启动、采样调度、窗口、托盘与监控
 - [原生界面](architecture/frontend.md)：数据与偏好、表格、区域绘制、对话框与辅助技术
+- [存储、签名与备份](architecture/storage-integrity.md)：任务、历史、设置与更新的签名、备份及采集保存流程
 - [特权服务](architecture/privileged-service.md)：安装、授权边界、IPC 与验证
   - [内核传感器的读取](architecture/privileged-service/sensors.md)：PawnIO 模块、内存与主板传感器、SMU 表，以及硬件探测的保护
   - [PawnIO 驱动的准备](architecture/privileged-service/pawnio.md)：安装包的校验、安装与修复、替换其他软件的注册与旧版迁移
@@ -91,6 +92,8 @@
 - [全局快捷键](design/hotkey.md)：录制与注册，以及 RegisterHotKey 的实测行为
 - [AI 活动时间轨](design/ai-activity-timeline.md)：自动识别、会话边界、调用证据、多轨界面与适配器实施顺序
 - [网络端口计量与拓扑](design/network-topology.md)：物理、端口、路径与机内流量的边界，防火墙事件计数采集，以及驱动实验条件
+- [系统快照联动保存](design/system-backup-trigger.md)：持续保存与跟随系统快照事件两种模式，事件节流与尾部补保存、关键硬件故障优先、故障兜底间隔、事件判别、触发场景与自定义事件来源
+- [备份动作与流程图](design/backup-flow.md)：联动保存的备份对象、异步保存动作、元数据结构指纹、线程时序与流程图
 
 ## 其他
 

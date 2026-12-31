@@ -452,6 +452,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     state.sampler.send(saved.background_intervals());
+    state.sampler.send(saved.backup_policy());
     state.sampler.send(Control::Subscribe(Channel::new({
         let host = host.clone();
         let test = options.test;

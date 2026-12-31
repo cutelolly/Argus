@@ -71,7 +71,10 @@
     "pickFailed": "Não foi possível abrir a caixa de diálogo para escolher um arquivo ou pasta.",
     "invalidInterval": "Este intervalo de atualização não é suportado",
     "autostartNotInstalled": "Esta janela foi aberta pela substituição do Gerenciador de Tarefas e nenhuma instalação do Argus foi encontrada, portanto não é possível ativar a inicialização automática aqui. Feche o Argus, execute-o diretamente e ative esta opção.",
-    "openSystemToolFailed": "Não foi possível abrir a ferramenta do sistema “{target}”."
+    "openSystemToolFailed": "Não foi possível abrir a ferramenta do sistema “{target}”.",
+    "invalidBackupCustomEvent": "Regra de evento personalizada inválida: informe um canal e um provedor ou pelo menos um ID de evento entre 0 e 65535; nomes não podem conter aspas ou caracteres de controle.",
+    "invalidBackupFaultInterval": "Este intervalo de reserva para falhas não é suportado",
+    "tooManyBackupCustomEvents": "São permitidas até {count} regras de evento personalizadas."
   },
   "updater": {
     "devBuild": "Versões de desenvolvimento não verificam atualizações.",
