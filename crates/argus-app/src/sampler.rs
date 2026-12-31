@@ -200,6 +200,8 @@ pub enum Control {
 #[cfg(any(windows, test))]
 struct BackupEvents {
     enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 任务记录是否活跃；仅在存在活动任务或开启自动录制时运行监听。
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 待处理事件优先级：0 无、1 普通、2 关键硬件故障。
     detected: std::sync::Arc<std::sync::atomic::AtomicU8>,
     triggers: std::sync::Arc<std::sync::Mutex<Vec<crate::settings::BackupTrigger>>>,
@@ -213,6 +215,7 @@ impl BackupEvents {
     fn start() -> Self {
         use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
         let enabled = std::sync::Arc::new(AtomicBool::new(false));
+        let active = std::sync::Arc::new(AtomicBool::new(false));
         let detected = std::sync::Arc::new(AtomicU8::new(0));
         let triggers = std::sync::Arc::new(std::sync::Mutex::new(
             crate::settings::BackupTrigger::ALL.to_vec(),
@@ -221,6 +224,7 @@ impl BackupEvents {
         let rebuild = std::sync::Arc::new(AtomicBool::new(false));
         let (wake, woken) = mpsc::channel::<()>();
         let thread_enabled = enabled.clone();
+        let thread_active = active.clone();
         let thread_detected = detected.clone();
         let thread_triggers = triggers.clone();
         let thread_custom_events = custom_events.clone();
@@ -229,12 +233,17 @@ impl BackupEvents {
             .name("argus-backup-events".into())
             .spawn(move || {
                 let mut watcher: Option<argus_core::system_backup::SystemBackupWatcher> = None;
+                let mut idle_level = 0u32;
                 loop {
                     if thread_rebuild.swap(false, Ordering::AcqRel) {
                         watcher = None;
+                        idle_level = 0;
                     }
-                    if !thread_enabled.load(Ordering::Acquire) {
+                    if !thread_enabled.load(Ordering::Acquire)
+                        || !thread_active.load(Ordering::Acquire)
+                    {
                         watcher = None;
+                        idle_level = 0;
                         thread_detected.store(0, Ordering::Release);
                         match woken.recv() {
                             Ok(()) => continue,
@@ -256,17 +265,31 @@ impl BackupEvents {
                             );
                         fresh.baseline();
                         watcher = Some(fresh);
+                        idle_level = 0;
                     }
                     let mut wait = argus_core::system_backup::POLL_INTERVAL;
                     if let Some(current) = watcher.as_mut() {
+                        let mut detected_event = false;
                         if let Some(urgency) = current.poll_event() {
                             let value = match urgency {
                                 argus_core::system_backup::BackupEventUrgency::Normal => 1,
                                 argus_core::system_backup::BackupEventUrgency::Fault => 2,
                             };
                             thread_detected.fetch_max(value, Ordering::AcqRel);
+                            detected_event = true;
                         }
-                        wait = current.recommended_poll_interval();
+                        let base = current.recommended_poll_interval();
+                        if detected_event {
+                            idle_level = 0;
+                            wait = base;
+                        } else {
+                            // 空闲退避：连续没有事件时逐次延长轮询间隔，最多
+                            // 到全局上限；出现事件或配置变化后立即回到基础间隔。
+                            idle_level = (idle_level + 1).min(5);
+                            wait = base
+                                .saturating_mul(1u32 << idle_level)
+                                .min(argus_core::system_backup::MAX_POLL_INTERVAL);
+                        }
                     }
                     match woken.recv_timeout(wait) {
                         Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -279,11 +302,23 @@ impl BackupEvents {
         }
         Self {
             enabled,
+            active,
             detected,
             triggers,
             custom_events,
             rebuild,
             wake: Some(wake),
+        }
+    }
+
+    /// 任务记录活跃（存在活动任务或自动录制开启）时才运行事件监听；状态
+    /// 变化时唤醒线程暂停或重建监听器。
+    fn set_active(&self, active: bool) {
+        use std::sync::atomic::Ordering;
+        if self.active.swap(active, Ordering::AcqRel) != active {
+            if let Some(wake) = &self.wake {
+                let _ = wake.send(());
+            }
         }
     }
 
@@ -295,20 +330,54 @@ impl BackupEvents {
         custom_events: Vec<crate::settings::CustomBackupEvent>,
     ) {
         use std::sync::atomic::Ordering;
-        if let Ok(mut stored) = self.triggers.lock() {
-            *stored = triggers;
-        }
-        if let Ok(mut stored) = self.custom_events.lock() {
-            *stored = custom_events;
-        }
+        let triggers_changed = match self.triggers.lock() {
+            Ok(mut stored) => {
+                let changed = *stored != triggers;
+                if changed {
+                    *stored = triggers;
+                }
+                changed
+            }
+            Err(poisoned) => {
+                let mut stored = poisoned.into_inner();
+                let changed = *stored != triggers;
+                if changed {
+                    *stored = triggers;
+                }
+                changed
+            }
+        };
+        let custom_changed = match self.custom_events.lock() {
+            Ok(mut stored) => {
+                let changed = *stored != custom_events;
+                if changed {
+                    *stored = custom_events;
+                }
+                changed
+            }
+            Err(poisoned) => {
+                let mut stored = poisoned.into_inner();
+                let changed = *stored != custom_events;
+                if changed {
+                    *stored = custom_events;
+                }
+                changed
+            }
+        };
         let enabled = mode == crate::settings::BackupMode::SystemEvents;
-        self.enabled.store(enabled, Ordering::Release);
+        let enabled_changed = self.enabled.swap(enabled, Ordering::AcqRel) != enabled;
         if !enabled {
             self.detected.store(0, Ordering::Release);
         }
-        self.rebuild.store(true, Ordering::Release);
-        if let Some(wake) = &self.wake {
-            let _ = wake.send(());
+        // 仅在配置真正变化时重建监听器并重记基线，避免重复策略消息造成
+        // 无谓的事件日志查询与基线重置。
+        if enabled && (enabled_changed || triggers_changed || custom_changed) {
+            self.rebuild.store(true, Ordering::Release);
+        }
+        if enabled_changed || triggers_changed || custom_changed {
+            if let Some(wake) = &self.wake {
+                let _ = wake.send(());
+            }
         }
     }
 
@@ -653,7 +722,7 @@ impl Sampler {
         rules: Arc<RuleRunner>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Control>();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("argus-sampler".into())
             .spawn(move || {
                 argus_core::privilege::lower_current_thread_priority();
@@ -821,7 +890,8 @@ impl Sampler {
                             if let Some(tasks) = &tasks
                                 && let Ok(mut timeline) = tasks.lock()
                             {
-                                timeline.persist_best_effort();
+                                // 异步提交保存，避免在命令处理路径中等待写盘刷盘。
+                                timeline.request_save();
                             }
                             continue;
                         }
@@ -874,6 +944,7 @@ impl Sampler {
                             timeline.active_count() > 0 || timeline.automatic_recording_enabled()
                         })
                     });
+                    backup_events.set_active(task_recording);
                     if subscriber.is_none() && !task_recording {
                         continue;
                     }
@@ -1001,8 +1072,11 @@ impl Sampler {
                         }
                     });
                 }
-            })
-            .expect("spawn sampler thread");
+            });
+        if let Err(error) = spawned {
+            log::error!("sampler thread unavailable: {error}");
+            return Self::inactive();
+        }
         Self { tx }
     }
 
@@ -1137,6 +1211,50 @@ mod tests {
         assert_eq!(*events.custom_events.lock().unwrap(), vec![custom]);
         events.configure(BackupMode::Continuous, Vec::new(), Vec::new());
         assert!(!events.enabled.load(Ordering::Acquire));
+        assert!(!events.active.load(Ordering::Acquire));
+        events.set_active(true);
+        assert!(events.active.load(Ordering::Acquire));
+        events.set_active(false);
+        assert!(!events.active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn backup_event_listener_rebuilds_only_on_configuration_changes() {
+        use crate::settings::BackupMode;
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+        let events = BackupEvents {
+            enabled: std::sync::Arc::new(AtomicBool::new(false)),
+            active: std::sync::Arc::new(AtomicBool::new(false)),
+            detected: std::sync::Arc::new(AtomicU8::new(0)),
+            triggers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            custom_events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            rebuild: std::sync::Arc::new(AtomicBool::new(false)),
+            wake: None,
+        };
+        let all = crate::settings::BackupTrigger::ALL.to_vec();
+        events.configure(BackupMode::SystemEvents, all.clone(), Vec::new());
+        assert!(events.rebuild.swap(false, Ordering::AcqRel));
+        // 相同配置重复下发不重建监听器。
+        events.configure(BackupMode::SystemEvents, all.clone(), Vec::new());
+        assert!(!events.rebuild.load(Ordering::Acquire));
+        // 触发场景或自定义来源变化才重建。
+        events.configure(
+            BackupMode::SystemEvents,
+            vec![crate::settings::BackupTrigger::HardwareFault],
+            Vec::new(),
+        );
+        assert!(events.rebuild.swap(false, Ordering::AcqRel));
+        let custom = crate::settings::CustomBackupEvent {
+            channel: "System".into(),
+            provider: "EventLog".into(),
+            event_ids: vec![6008],
+        };
+        events.configure(
+            BackupMode::SystemEvents,
+            vec![crate::settings::BackupTrigger::HardwareFault],
+            vec![custom],
+        );
+        assert!(events.rebuild.swap(false, Ordering::AcqRel));
     }
 
     #[test]

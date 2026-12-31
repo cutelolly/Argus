@@ -904,8 +904,10 @@ mod tests {
         std::fs::write(history.join(day), b"default").unwrap();
         std::fs::write(configured.join(day), b"configured").unwrap();
         let before = serde_json::to_vec(&serde_json::json!({
-            "theme": "light", "hotkeyEnabled": false, "historyDir": configured, "historyKeepDays": 365
-        })).unwrap();
+            "theme": "light", "hotkeyEnabled": false, "history": true,
+            "historyDir": configured, "historyKeepDays": 365
+        }))
+        .unwrap();
         std::fs::write(&file, &before).unwrap();
         let host = |store: SettingsStore| {
             let unread = store.unread();

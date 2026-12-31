@@ -381,7 +381,8 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.into(),
             hotkey_enabled: true,
             rules: Vec::new(),
-            history: true,
+            // 历史记录默认关闭，由用户在数据与历史中按需开启，减少默认后台写入。
+            history: false,
             history_keep_days: HistoryLimit::default().days,
             history_keep_bytes: HistoryLimit::default().bytes,
             history_detail: HistoryDetail::default(),
@@ -1760,7 +1761,7 @@ mod tests {
             file,
             serde_json::json!({
                 "theme": "dark", "onboarding": 1, "seenVersion": "0.6.0", "trayInterval": 30000,
-                "historyKeepDays": null,
+                "history": true, "historyKeepDays": null,
                 "desktopMonitor": {"locked": true},
                 "taskbarMonitor": {"style": "figures"},
                 "historyRecord": {"sensors": false},

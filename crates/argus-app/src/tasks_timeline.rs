@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::ops::{Deref, DerefMut, Index, IndexMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -52,6 +53,9 @@ const MAX_MACHINE_SAMPLES: usize = 4096;
 const RECENT_MACHINE_SAMPLES: usize = 1024;
 /// 默认的周期保存间隔；设置页可调整，退出、降采样或分片合并时仍会立即落盘。
 const SAVE_INTERVAL: Duration = Duration::from_secs(crate::settings::DEFAULT_BACKUP_INTERVAL);
+/// 等待后台保存完成的上限。超过后放弃该保存线程并恢复脏标记，避免显式保存、
+/// 任务操作或退出路径无限期卡死。
+const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 普通系统备份事件触发保存的防抖窗口：窗口内的多次事件合并为一次保存，
 /// 窗口结束后由采样线程补一次尾部保存。
 const SYSTEM_EVENT_DEBOUNCE: Duration = Duration::from_secs(10);
@@ -216,13 +220,88 @@ pub struct TaskResourceSample {
     pub gap_before: bool,
 }
 
+/// 共享的样本曲线。克隆只增加引用计数，修改时按写时复制分离，使异步保存
+/// 快照与当前时间线共享同一份曲线数据，而不必深拷贝整条曲线。
+#[derive(Clone, Debug, Default)]
+pub struct SharedSamples<T>(Arc<Vec<T>>);
+
+impl<T> SharedSamples<T> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T> From<Vec<T>> for SharedSamples<T> {
+    fn from(samples: Vec<T>) -> Self {
+        Self(Arc::new(samples))
+    }
+}
+
+impl<T> FromIterator<T> for SharedSamples<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<T>>())
+    }
+}
+
+impl<T> Deref for SharedSamples<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for SharedSamples<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T, I> Index<I> for SharedSamples<T>
+where
+    I: std::slice::SliceIndex<[T]>,
+{
+    type Output = I::Output;
+
+    fn index(&self, index: I) -> &Self::Output {
+        &self.0[index]
+    }
+}
+
+impl<T: Clone, I> IndexMut<I> for SharedSamples<T>
+where
+    I: std::slice::SliceIndex<[T]>,
+{
+    fn index_mut(&mut self, index: I) -> &mut Self::Output {
+        &mut Arc::make_mut(&mut self.0)[index]
+    }
+}
+
+impl<T: PartialEq> PartialEq for SharedSamples<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_slice() == other.0.as_slice()
+    }
+}
+
+impl<T: Serialize> Serialize for SharedSamples<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for SharedSamples<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(deserializer).map(Self::from)
+    }
+}
+
 /// 一个被跟踪进程实例在某任务内的资源曲线。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TaskProcessSeries {
     pub pid: u32,
     pub create_time: i64,
-    pub samples: Vec<TaskResourceSample>,
+    pub samples: SharedSamples<TaskResourceSample>,
 }
 
 /// 某一时间范围的资源曲线。映射的键是任务 ID；只有至少含一个数据点的任务
@@ -256,7 +335,7 @@ pub struct TaskRecord {
     pub sample_intervals: u64,
     pub gaps: u64,
     pub truncated: bool,
-    pub samples: Vec<TaskResourceSample>,
+    pub samples: SharedSamples<TaskResourceSample>,
     /// 进程曲线随记录一并持久化，但不出现在概览响应中。
     pub process_samples: Vec<TaskProcessSeries>,
 }
@@ -339,7 +418,7 @@ impl From<TaskRecordWire> for TaskRecord {
             sample_intervals,
             gaps: wire.gaps,
             truncated: wire.truncated,
-            samples,
+            samples: samples.into(),
             process_samples: wire.process_samples,
         }
     }
@@ -433,7 +512,8 @@ impl Default for AutomationSettings {
 }
 
 const fn automatic_recording_default() -> bool {
-    true
+    // 自动录制会持续跟踪 AI 程序及其后代；默认关闭，由用户在任务页按需开启。
+    false
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -470,8 +550,8 @@ struct TaskStore {
     machine_energy: MachineEnergy,
     /// 旧版把整机曲线内嵌在主文件中；现在仅用于读取旧文件与兼容验签，
     /// 新保存的 tasks.json 不再写入该字段，运行时数据存放在独立分片文件。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    machine_samples: Vec<TaskResourceSample>,
+    #[serde(default, skip_serializing_if = "SharedSamples::is_empty")]
+    machine_samples: SharedSamples<TaskResourceSample>,
     #[serde(default)]
     automation: AutomationSettings,
     /// 带签名的完整性块。它不计入所签名的字节（见 `seal`）：先把该字段留空
@@ -778,7 +858,7 @@ fn write_curve_store(
     process_samples: &[TaskProcessSeries],
     saved: Option<&SavedCurveState>,
     rebuild_needed: bool,
-    signing_key: Option<&SigningKey>,
+    signing_key: &SigningKey,
 ) -> io::Result<CurveWriteOutcome> {
     let CurveTarget {
         dir,
@@ -839,7 +919,7 @@ fn write_curve_store(
                         last_index as u32,
                         &prev_hash,
                         &tail,
-                        signing_key,
+                        Some(signing_key),
                     )?;
                     let mut updated = saved.clone();
                     updated.overall = overall;
@@ -861,7 +941,7 @@ fn write_curve_store(
                     (saved.chunks.len() + 1) as u32,
                     &last_hash,
                     &appended,
-                    signing_key,
+                    Some(signing_key),
                 )?;
                 let mut updated = saved.clone();
                 updated.overall = overall;
@@ -904,7 +984,7 @@ fn write_curve_store(
             (index + 1) as u32,
             &prev_hash,
             plan,
-            if is_last { signing_key } else { None },
+            if is_last { Some(signing_key) } else { None },
         )?;
         prev_hash = state.hash.clone();
         chunk_states.push(state);
@@ -1235,12 +1315,9 @@ fn load_task_curves(
                 }
             }
             None if is_last => {
-                // 兼容密钥暂不可用时写出的未签名分片：哈希链仍然校验，
-                // 但记录告警。
-                argus_core::diagnostics::warn(
-                    "task timeline",
-                    format!("task {task_id} 最新曲线分片缺少签名：{label}"),
-                );
+                // 最新分片必须带签名；缺少签名说明曲线可能被替换或写盘时
+                // 密钥不可用，按校验失败拒绝整条曲线。
+                return Err(format!("最新曲线分片缺少签名：{label}"));
             }
             None => {}
         }
@@ -1289,7 +1366,7 @@ fn load_task_curves(
                 process_samples.push(TaskProcessSeries {
                     pid: run.pid,
                     create_time: run.create_time,
-                    samples: run.samples,
+                    samples: run.samples.into(),
                 });
             }
         }
@@ -1395,8 +1472,12 @@ struct SaveSnapshot {
     path: PathBuf,
     signing_key: Option<SigningKey>,
     store: TaskStore,
-    curves: Vec<(u64, Vec<TaskResourceSample>, Vec<TaskProcessSeries>)>,
-    machine_samples: Vec<TaskResourceSample>,
+    curves: Vec<(
+        u64,
+        SharedSamples<TaskResourceSample>,
+        Vec<TaskProcessSeries>,
+    )>,
+    machine_samples: SharedSamples<TaskResourceSample>,
     saved_curves: HashMap<u64, SavedCurveState>,
     saved_machine_curves: Option<SavedCurveState>,
     curve_rebuild_needed: HashSet<u64>,
@@ -1404,6 +1485,8 @@ struct SaveSnapshot {
     /// 是否写入主文件；事件保存仅在元数据结构变化时写入。
     write_metadata_file: bool,
     metadata_fingerprint: u64,
+    /// 本次保存请求的序号，用于丢弃超时后被遗弃线程迟到的结果。
+    generation: u64,
 }
 
 /// 后台保存完成后返回给任务时间线的状态。
@@ -1418,11 +1501,13 @@ struct SaveOutcome {
     metadata_fingerprint: u64,
     /// 本次是否写入了主文件；用于区分曲线事件保存与周期兜底的主文件保存。
     wrote_metadata: bool,
+    generation: u64,
 }
 
 /// 独立保存线程：串行处理快照，并把结果写回共享槽位。
 struct SaveWorker {
     tx: std::sync::mpsc::Sender<SaveSnapshot>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SaveWorker {
@@ -1432,20 +1517,65 @@ impl SaveWorker {
             .name("argus-task-save".into())
             .spawn(move || {
                 while let Ok(snapshot) = rx.recv() {
-                    let outcome = snapshot.write();
-                    if let Ok(mut slot) = result.lock() {
-                        *slot = Some(outcome);
-                    }
+                    let outcome = run_save_snapshot(snapshot);
+                    // 结果槽的锁即使被其他线程毒化也要恢复使用，避免静默丢失
+                    // 保存结果或让后续等待永久卡住。
+                    let mut slot = result
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *slot = Some(outcome);
                 }
             });
         match spawned {
-            Ok(_) => Some(Self { tx }),
+            Ok(handle) => Some(Self {
+                tx,
+                handle: Some(handle),
+            }),
             Err(error) => {
                 argus_core::diagnostics::warn(
                     "task timeline",
                     format!("任务保存线程启动失败，改为同步保存：{error}"),
                 );
                 None
+            }
+        }
+    }
+}
+
+/// 在保存线程中执行一次写入；把写入中的 panic 转成失败结果，并恢复时间线
+/// 侧在构造快照时取走的曲线状态，避免保存线程退出或状态永久丢失。
+fn run_save_snapshot(snapshot: SaveSnapshot) -> SaveOutcome {
+    let fallback_saved_curves = snapshot.saved_curves.clone();
+    let fallback_saved_machine_curves = snapshot.saved_machine_curves.clone();
+    let fallback_curve_rebuild_needed = snapshot.curve_rebuild_needed.clone();
+    let fallback_machine_rebuild_needed = snapshot.machine_rebuild_needed;
+    let fallback_integrity = snapshot.store.integrity.clone();
+    let fallback_signing_key = snapshot.signing_key.clone();
+    let fallback_fingerprint = snapshot.metadata_fingerprint;
+    let generation = snapshot.generation;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || snapshot.write())) {
+        Ok(outcome) => outcome,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            argus_core::diagnostics::warn(
+                "task timeline",
+                format!("任务保存线程发生 panic，已恢复状态：{detail}"),
+            );
+            SaveOutcome {
+                result: Err(io::Error::other(format!("任务保存线程异常终止：{detail}"))),
+                saved_curves: fallback_saved_curves,
+                saved_machine_curves: fallback_saved_machine_curves,
+                curve_rebuild_needed: fallback_curve_rebuild_needed,
+                machine_rebuild_needed: fallback_machine_rebuild_needed,
+                integrity: fallback_integrity,
+                signing_key: fallback_signing_key,
+                metadata_fingerprint: fallback_fingerprint,
+                wrote_metadata: false,
+                generation,
             }
         }
     }
@@ -1498,19 +1628,16 @@ fn metadata_fingerprint(store: &TaskStore) -> u64 {
     hasher.finish()
 }
 
-/// 取得签名密钥：已有缓存直接复用，否则首次读取或创建并缓存。
-fn load_signing_key_for(path: &Path) -> Option<SigningKey> {
+/// 取得签名密钥：已有缓存直接复用，否则首次读取或创建并缓存。密钥不可用时
+/// 返回错误，调用方取消本次保存并保留磁盘上的旧文件，绝不写出未签名数据。
+fn load_signing_key_for(path: &Path) -> io::Result<SigningKey> {
     let key_path = key_path_for(path);
-    match integrity::signing_key(&key_path) {
-        Ok(key) => Some(key),
-        Err(error) => {
-            argus_core::diagnostics::warn(
-                "task timeline",
-                format!("integrity key unavailable, saving unsigned: {error}"),
-            );
-            None
-        }
-    }
+    integrity::signing_key(&key_path).inspect_err(|error| {
+        argus_core::diagnostics::warn(
+            "task timeline",
+            format!("完整性签名密钥不可用，取消本次保存：{error}"),
+        );
+    })
 }
 
 impl SaveSnapshot {
@@ -1524,23 +1651,41 @@ impl SaveSnapshot {
         }
         if result.is_ok() {
             if self.signing_key.is_none() {
-                self.signing_key = load_signing_key_for(&path);
+                match load_signing_key_for(&path) {
+                    Ok(key) => self.signing_key = Some(key),
+                    Err(error) => result = Err(error),
+                }
             }
-            let signing_key = self.signing_key.clone();
+        }
+        if result.is_ok() {
+            let Some(signing_key) = self.signing_key.clone() else {
+                return SaveOutcome {
+                    result: Err(io::Error::other("任务存储签名密钥不可用")),
+                    wrote_metadata: false,
+                    saved_curves: self.saved_curves,
+                    saved_machine_curves: self.saved_machine_curves,
+                    curve_rebuild_needed: self.curve_rebuild_needed,
+                    machine_rebuild_needed: self.machine_rebuild_needed,
+                    integrity: self.store.integrity.clone(),
+                    signing_key: self.signing_key,
+                    metadata_fingerprint: self.metadata_fingerprint,
+                    generation: self.generation,
+                };
+            };
             let mut live_files = HashSet::new();
-            match self.write_curves(&path, signing_key.as_ref()) {
+            match self.write_curves(&path, &signing_key) {
                 Ok(files) => live_files = files,
                 Err(error) => result = Err(error),
             }
             if result.is_ok() {
-                match self.write_machine_curves(&path, signing_key.as_ref()) {
+                match self.write_machine_curves(&path, &signing_key) {
                     Ok(files) => live_files.extend(files),
                     Err(error) => result = Err(error),
                 }
             }
             if result.is_ok() {
                 if self.write_metadata_file {
-                    if let Err(error) = self.write_metadata(&path, signing_key.as_ref()) {
+                    if let Err(error) = self.write_metadata(&path, &signing_key) {
                         result = Err(error);
                     }
                 } else if path.exists() {
@@ -1567,11 +1712,13 @@ impl SaveSnapshot {
             integrity: self.store.integrity.clone(),
             signing_key: self.signing_key,
             metadata_fingerprint: self.metadata_fingerprint,
+            generation: self.generation,
         }
     }
 
-    /// 写入任务元数据主文件（序列化、签名、备份、原子改名）。
-    fn write_metadata(&mut self, path: &Path, signing_key: Option<&SigningKey>) -> io::Result<()> {
+    /// 写入任务元数据主文件（序列化、签名、备份、原子改名）。密钥必须可用，
+    /// 否则在写入任何文件前返回错误。
+    fn write_metadata(&mut self, path: &Path, signing_key: &SigningKey) -> io::Result<()> {
         let prior_block = self.store.integrity.take();
         let unsigned = match serde_json::to_vec(&self.store) {
             Ok(unsigned) => unsigned,
@@ -1596,21 +1743,9 @@ impl SaveSnapshot {
             .as_ref()
             .map(|block| block.hash.clone())
             .unwrap_or_else(|| "0".repeat(64));
-        let bytes = match signing_key {
-            Some(key) => {
-                let block = integrity::seal_digest(&unsigned_hash, &prev_hash, now_ms(), key);
-                let bytes = assemble_store_file(&unsigned, &block)?;
-                self.store.integrity = Some(block);
-                bytes
-            }
-            None => {
-                // 密钥不可用时写出不带签名的完整数据，而不是保留与新内容不匹配
-                // 的旧签名块（那会让下次加载误判为篡改）。密钥恢复后下次保存
-                // 会重新签名升级。
-                self.store.integrity = None;
-                unsigned
-            }
-        };
+        let block = integrity::seal_digest(&unsigned_hash, &prev_hash, now_ms(), signing_key);
+        let bytes = assemble_store_file(&unsigned, &block)?;
+        self.store.integrity = Some(block);
 
         let staged = stage_metadata_backup(path);
         if let Err(error) = atomic_write_synced(path, &bytes) {
@@ -1628,7 +1763,7 @@ impl SaveSnapshot {
     fn write_curves(
         &mut self,
         path: &Path,
-        signing_key: Option<&SigningKey>,
+        signing_key: &SigningKey,
     ) -> io::Result<HashSet<String>> {
         let dir = curves_dir_for(path);
         std::fs::create_dir_all(&dir)?;
@@ -1685,7 +1820,7 @@ impl SaveSnapshot {
     fn write_machine_curves(
         &mut self,
         path: &Path,
-        signing_key: Option<&SigningKey>,
+        signing_key: &SigningKey,
     ) -> io::Result<HashSet<String>> {
         let dir = curves_dir_for(path);
         std::fs::create_dir_all(&dir)?;
@@ -1800,6 +1935,8 @@ pub struct TaskTimeline {
     save_worker: Option<SaveWorker>,
     save_result: Arc<Mutex<Option<SaveOutcome>>>,
     save_in_flight: bool,
+    /// 当前保存请求的序号；超时放弃后递增，用于丢弃迟到结果。
+    save_generation: u64,
     pending_save: bool,
     pending_volatile: bool,
     /// 已写入磁盘的任务曲线分片签名，用于跳过未变化的曲线文件。
@@ -1835,7 +1972,7 @@ impl Default for TaskTimeline {
                 tasks: Vec::new(),
                 monitor_range: None,
                 machine_energy: MachineEnergy::default(),
-                machine_samples: Vec::new(),
+                machine_samples: SharedSamples::default(),
                 automation: AutomationSettings::default(),
                 integrity: None,
             },
@@ -1860,6 +1997,7 @@ impl Default for TaskTimeline {
             save_worker: None,
             save_result: Arc::new(Mutex::new(None)),
             save_in_flight: false,
+            save_generation: 0,
             pending_save: false,
             pending_volatile: false,
             saved_curves: HashMap::new(),
@@ -1883,17 +2021,23 @@ impl TaskTimeline {
         // 只读取已有密钥而不创建：用于把主文件里的公钥固定到本机密钥，
         // 防止用自签新公钥替换整个存储；密钥尚不存在时不强制比对。
         let key_path = key_path_for(&path);
-        let signing_key = match integrity::read_signing_key(&key_path) {
-            Ok(key) => key,
-            Err(error) => {
-                argus_core::diagnostics::warn(
-                    "task timeline",
-                    format!("读取任务存储签名密钥失败，本次跳过公钥固定校验：{error}"),
-                );
-                None
-            }
-        };
-        let expected_pubkey = signing_key.as_ref().map(integrity::public_key_hex);
+        let (signing_key, expected_pubkey, key_unavailable) =
+            match integrity::read_signing_key(&key_path) {
+                Ok(Some(key)) => {
+                    let public_key = integrity::public_key_hex(&key);
+                    (Some(key), Some(public_key), false)
+                }
+                Ok(None) => (None, None, false),
+                Err(error) => {
+                    // 密钥损坏或读取失败时不能静默跳过公钥固定：带完整性块的
+                    // v2 存储一律按校验失败处理，保留损坏文件供恢复。
+                    argus_core::diagnostics::warn(
+                        "task timeline",
+                        format!("读取任务存储签名密钥失败，按完整性校验失败处理：{error}"),
+                    );
+                    (None, None, true)
+                }
+            };
         let mut timeline = Self {
             path: Some(path.clone()),
             signing_key,
@@ -1930,16 +2074,12 @@ impl TaskTimeline {
                     // 校验完整性块。把完整性块字段留空后按当前紧凑 JSON 重新
                     // 序列化；旧版带缩进的 v2 文件回退到 pretty-print 字节验签，
                     // 保证升级前后的签名都能验证。
-                    let verified = match store.integrity.clone() {
-                        Some(block) => verify_store_integrity(
-                            &mut store,
-                            &block,
-                            &bytes,
-                            expected_pubkey.as_deref(),
-                        ),
-                        // 原地升级的 v1 存储还没有完整性块。
-                        None => IntegrityStatus::Legacy,
-                    };
+                    let verified = store_integrity_status(
+                        &mut store,
+                        &bytes,
+                        expected_pubkey.as_deref(),
+                        key_unavailable,
+                    );
                     match verified {
                         // 有效：直接使用。旧格式（v1、无完整性块）：接受，并在
                         // 下次保存时重新封入带签名的 v2 块。
@@ -1951,15 +2091,12 @@ impl TaskTimeline {
                             if let Ok(bbytes) = fs_read(&backup) {
                                 if let Ok(mut bstore) = serde_json::from_slice::<TaskStore>(&bbytes)
                                 {
-                                    let ok = match bstore.integrity.clone() {
-                                        Some(block) => verify_store_integrity(
-                                            &mut bstore,
-                                            &block,
-                                            &bbytes,
-                                            expected_pubkey.as_deref(),
-                                        ),
-                                        None => IntegrityStatus::Legacy,
-                                    };
+                                    let ok = store_integrity_status(
+                                        &mut bstore,
+                                        &bbytes,
+                                        expected_pubkey.as_deref(),
+                                        key_unavailable,
+                                    );
                                     if ok == IntegrityStatus::Valid || ok == IntegrityStatus::Legacy
                                     {
                                         argus_core::diagnostics::warn(
@@ -2171,7 +2308,7 @@ impl TaskTimeline {
             let Some(task) = self.store.tasks.iter_mut().find(|task| task.id == task_id) else {
                 continue;
             };
-            task.samples = curves.samples;
+            task.samples = curves.samples.into();
             task.process_samples = curves.process_samples;
             loaded_states.push((
                 task_id,
@@ -2212,7 +2349,7 @@ impl TaskTimeline {
         let expected_pubkey = self.signing_key.as_ref().map(integrity::public_key_hex);
         match load_task_curves(0, &files, expected_pubkey.as_deref()) {
             Ok(loaded) => {
-                self.store.machine_samples = loaded.samples;
+                self.store.machine_samples = loaded.samples.into();
                 self.saved_machine_curves = Some(SavedCurveState {
                     overall: loaded.overall,
                     chunks: loaded.chunks,
@@ -2371,7 +2508,7 @@ impl TaskTimeline {
                     (!points.is_empty()).then_some(TaskProcessSeries {
                         pid: process.pid,
                         create_time: process.create_time,
-                        samples: points,
+                        samples: points.into(),
                     })
                 })
                 .collect();
@@ -2417,7 +2554,7 @@ impl TaskTimeline {
                     (!points.is_empty()).then_some(TaskProcessSeries {
                         pid: process.pid,
                         create_time: process.create_time,
-                        samples: points,
+                        samples: points.into(),
                     })
                 })
                 .collect();
@@ -2717,6 +2854,16 @@ impl TaskTimeline {
             return;
         }
 
+        // 每拍按进程身份建立一次索引，避免每个被跟踪进程都线性扫描整个快照。
+        let rows_by_key: HashMap<(u32, i64), &argus_core::ProcessRow> = snapshot
+            .processes
+            .iter()
+            .filter_map(|row| {
+                let key = verified_key(row.pid, row.create_time.raw())?;
+                Some(((key.pid, key.create_time), row))
+            })
+            .collect();
+
         let mut sharing: HashMap<ProcessInstance, usize> = HashMap::new();
         for index in &active {
             let task = &self.store.tasks[*index];
@@ -2796,9 +2943,10 @@ impl TaskTimeline {
                         pid: tracked.pid,
                         create_time: tracked.create_time,
                     };
-                    let Some(row) = snapshot.processes.iter().find(|row| {
-                        row.pid == tracked.pid && row.create_time.raw() == tracked.create_time
-                    }) else {
+                    let Some(row) = rows_by_key
+                        .get(&(tracked.pid, tracked.create_time))
+                        .copied()
+                    else {
                         // 已不存在的实例没有当前内存/GPU 显存读数，也根本不产生
                         // 区间数据点。
                         continue;
@@ -2977,7 +3125,7 @@ impl TaskTimeline {
                         let mut series = TaskProcessSeries {
                             pid,
                             create_time,
-                            samples: Vec::new(),
+                            samples: SharedSamples::default(),
                         };
                         decimated |= push_bounded_sample(
                             &mut series.samples,
@@ -3300,7 +3448,9 @@ impl TaskTimeline {
                     .collect();
             candidates.sort_by_key(|(row, _, _, _)| row.create_time.raw());
             for (row, kind, category, title) in candidates {
-                let key = ProcessInstance::new(row.pid, row.create_time.raw()).expect("verified");
+                let Some(key) = ProcessInstance::new(row.pid, row.create_time.raw()) else {
+                    continue;
+                };
                 let already_tracked = self.store.tasks.iter().any(|task| {
                     task.status == TaskStatus::Active
                         && task.origin == TaskOrigin::Automatic
@@ -3465,42 +3615,75 @@ impl TaskTimeline {
     }
 
     fn discover_descendants(&mut self, snapshot: &Snapshot) {
+        if self
+            .store
+            .tasks
+            .iter()
+            .all(|task| task.status != TaskStatus::Active)
+        {
+            return;
+        }
+        // 按父 PID 建立子进程索引，再沿已验证的进程关系做广度优先遍历；
+        // 每拍只遍历快照与任务进程各一次，不再为每个进程嵌套扫描整个快照。
+        let live: HashMap<(u32, i64), &argus_core::ProcessRow> = snapshot
+            .processes
+            .iter()
+            .filter_map(|row| {
+                let key = verified_key(row.pid, row.create_time.raw())?;
+                Some(((key.pid, key.create_time), row))
+            })
+            .collect();
+        let mut children: HashMap<u32, Vec<(&argus_core::ProcessRow, ProcessInstance)>> =
+            HashMap::new();
+        for (&(pid, create_time), row) in &live {
+            children
+                .entry(row.ppid)
+                .or_default()
+                .push((*row, ProcessInstance { pid, create_time }));
+        }
         for index in 0..self.store.tasks.len() {
             if self.store.tasks[index].status != TaskStatus::Active {
                 continue;
             }
-            // 深层进程树需要多轮遍历。这个上限也用于限制病态的父进程环；
+            let mut known: HashSet<(u32, i64)> = self.store.tasks[index]
+                .processes
+                .iter()
+                .map(|p| (p.pid, p.create_time))
+                .collect();
+            let mut frontier: Vec<ProcessInstance> = known
+                .iter()
+                .filter(|key| live.contains_key(*key))
+                .map(|&(pid, create_time)| ProcessInstance { pid, create_time })
+                .collect();
+            let mut changed = false;
+            // 深层进程树逐层展开。这个上限也用于限制病态的父进程环；
             // 只有已在任务中且存在于本快照的父实例才能引入子进程。
             for _ in 0..32 {
-                let known: HashSet<(u32, i64)> = self.store.tasks[index]
-                    .processes
-                    .iter()
-                    .map(|p| (p.pid, p.create_time))
-                    .collect();
-                let mut additions = Vec::new();
-                for row in &snapshot.processes {
-                    let Some(key) = verified_key(row.pid, row.create_time.raw()) else {
+                if frontier.is_empty() {
+                    break;
+                }
+                let mut additions: Vec<(&argus_core::ProcessRow, ProcessInstance)> = Vec::new();
+                let mut next = Vec::new();
+                for parent in &frontier {
+                    let Some(rows) = children.get(&parent.pid) else {
                         continue;
                     };
-                    if known.contains(&(key.pid, key.create_time)) {
-                        continue;
-                    }
-                    let parent = snapshot.processes.iter().find_map(|parent| {
-                        let parent_key = verified_key(parent.pid, parent.create_time.raw())?;
-                        (parent.pid == row.ppid
-                            && row.create_time.raw() >= parent.create_time.raw()
-                            && known.contains(&(parent.pid, parent.create_time.raw())))
-                        .then_some(parent_key)
-                    });
-                    if let Some(parent) = parent {
-                        additions.push((row, parent));
+                    for &(row, key) in rows {
+                        if row.create_time.raw() < parent.create_time {
+                            continue;
+                        }
+                        if !known.insert((key.pid, key.create_time)) {
+                            continue;
+                        }
+                        additions.push((row, *parent));
+                        next.push(key);
                     }
                 }
                 if additions.is_empty() {
                     break;
                 }
+                let task = &mut self.store.tasks[index];
                 for (row, parent) in additions {
-                    let task = &mut self.store.tasks[index];
                     if task.processes.len() >= MAX_PROCESSES_PER_TASK {
                         task.truncated = true;
                         break;
@@ -3518,8 +3701,15 @@ impl TaskTimeline {
                         memory_peak_bytes: row.private_ws,
                         ..TrackedProcess::default()
                     });
-                    self.dirty = true;
+                    changed = true;
                 }
+                if self.store.tasks[index].processes.len() >= MAX_PROCESSES_PER_TASK {
+                    break;
+                }
+                frontier = next;
+            }
+            if changed {
+                self.dirty = true;
             }
         }
     }
@@ -3552,14 +3742,21 @@ impl TaskTimeline {
         self.dirty = true;
     }
 
-    pub fn persist_best_effort(&mut self) {
-        let _ = self.save_now();
+    /// 请求异步保存（例如任务操作完成后）：立即提交快照，不等待写盘完成。
+    pub fn request_save(&mut self) {
+        self.pending_save = true;
+        self.pending_volatile = true;
+        self.submit_save(true);
     }
 
     /// 构造一次保存快照。`force_metadata` 为真时总是写入主文件（周期兜底、
     /// 显式保存与退出）；否则仅在元数据结构指纹变化或主文件不存在时写入，
     /// 避免能量累计等每拍变化字段导致事件保存反复重写 tasks.json。
-    fn build_save_snapshot(&mut self, force_metadata: bool) -> Option<SaveSnapshot> {
+    fn build_save_snapshot(
+        &mut self,
+        force_metadata: bool,
+        generation: u64,
+    ) -> Option<SaveSnapshot> {
         let path = self.path.clone()?;
         self.store.version = TASK_STORE_VERSION;
         let metadata_fingerprint = metadata_fingerprint(&self.store);
@@ -3586,6 +3783,7 @@ impl TaskTimeline {
             machine_rebuild_needed: std::mem::replace(&mut self.machine_rebuild_needed, false),
             write_metadata_file,
             metadata_fingerprint,
+            generation,
         })
     }
 
@@ -3602,7 +3800,9 @@ impl TaskTimeline {
             self.pending_volatile |= force_metadata;
             return;
         }
-        let Some(snapshot) = self.build_save_snapshot(force_metadata) else {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
+        let Some(snapshot) = self.build_save_snapshot(force_metadata, generation) else {
             return;
         };
         self.dirty = false;
@@ -3633,19 +3833,58 @@ impl TaskTimeline {
         let outcome = self
             .save_result
             .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         if let Some(outcome) = outcome {
+            if outcome.generation != self.save_generation {
+                return;
+            }
             self.save_in_flight = false;
             let _ = self.apply_save_outcome(outcome);
+            return;
+        }
+        if self.save_in_flight
+            && self
+                .save_worker
+                .as_ref()
+                .and_then(|worker| worker.handle.as_ref())
+                .is_some_and(|handle| handle.is_finished())
+        {
+            // 保存线程已退出却没有留下结果：视为本次保存失败并允许重试。
+            self.save_worker = None;
+            self.save_in_flight = false;
+            self.dirty = true;
+            argus_core::diagnostics::warn("task timeline", "任务保存线程意外退出，已恢复脏标记");
         }
     }
 
-    fn wait_for_in_flight(&mut self) {
-        self.poll_save_result();
-        while self.save_in_flight {
-            std::thread::sleep(Duration::from_millis(2));
+    fn wait_for_in_flight(&mut self) -> io::Result<()> {
+        let started = Instant::now();
+        loop {
             self.poll_save_result();
+            if !self.save_in_flight {
+                return Ok(());
+            }
+            if started.elapsed() >= SAVE_TIMEOUT {
+                argus_core::diagnostics::warn(
+                    "task timeline",
+                    format!(
+                        "等待任务保存超过 {} 秒，放弃该保存线程并恢复脏标记",
+                        SAVE_TIMEOUT.as_secs()
+                    ),
+                );
+                self.save_worker = None;
+                self.save_in_flight = false;
+                self.dirty = true;
+                // 递增序号，使被遗弃线程之后写入的结果槽内容被忽略。
+                self.save_generation = self.save_generation.wrapping_add(1);
+                self.save_result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "任务保存超时"));
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -3660,6 +3899,7 @@ impl TaskTimeline {
             integrity,
             signing_key,
             metadata_fingerprint,
+            generation: _,
         } = outcome;
         self.saved_curves = saved_curves;
         self.saved_machine_curves = saved_machine_curves;
@@ -3690,12 +3930,12 @@ impl TaskTimeline {
     pub fn save_now(&mut self) -> io::Result<()> {
         self.poll_save_result();
         if self.save_in_flight {
-            self.wait_for_in_flight();
+            self.wait_for_in_flight()?;
         }
         self.clear_event_pending();
         self.pending_save = false;
         self.pending_volatile = false;
-        let Some(snapshot) = self.build_save_snapshot(true) else {
+        let Some(snapshot) = self.build_save_snapshot(true, self.save_generation) else {
             return Ok(());
         };
         self.dirty = false;
@@ -3705,14 +3945,14 @@ impl TaskTimeline {
 
     #[cfg(test)]
     fn wait_for_save(&mut self) {
-        self.wait_for_in_flight();
+        let _ = self.wait_for_in_flight();
         self.poll_save_result();
     }
 
     pub fn shutdown(&mut self) {
         self.poll_save_result();
         if self.save_in_flight {
-            self.wait_for_in_flight();
+            let _ = self.wait_for_in_flight();
         }
         if self.dirty || self.pending_save || self.event_save_pending {
             let _ = self.save_now();
@@ -4109,8 +4349,10 @@ fn verify_store_integrity(
     raw: &[u8],
     expected_pubkey: Option<&str>,
 ) -> IntegrityStatus {
+    if block.hash.is_empty() {
+        return IntegrityStatus::Tampered;
+    }
     if let Some(expected) = expected_pubkey
-        && !block.hash.is_empty()
         && block.public_key != expected
     {
         return IntegrityStatus::Tampered;
@@ -4132,6 +4374,26 @@ fn verify_store_integrity(
     match serde_json::to_vec_pretty(&*store) {
         Ok(pretty) => integrity::verify(block, &pretty),
         Err(_) => IntegrityStatus::Tampered,
+    }
+}
+
+/// 判断已反序列化存储的完整性状态。只有 v1 文件允许缺少完整性块并作为
+/// 旧格式接受；v2 文件缺少完整性块、密钥不可用或块本身无效都判为篡改。
+fn store_integrity_status(
+    store: &mut TaskStore,
+    bytes: &[u8],
+    expected_pubkey: Option<&str>,
+    key_unavailable: bool,
+) -> IntegrityStatus {
+    match store.integrity.clone() {
+        Some(block) => {
+            if key_unavailable {
+                return IntegrityStatus::Tampered;
+            }
+            verify_store_integrity(store, &block, bytes, expected_pubkey)
+        }
+        None if store.version == 1 => IntegrityStatus::Legacy,
+        None => IntegrityStatus::Tampered,
     }
 }
 
@@ -4626,7 +4888,7 @@ mod tests {
         task.process_samples.push(TaskProcessSeries {
             pid: 600,
             create_time: 1000,
-            samples: vec![],
+            samples: Vec::new().into(),
         });
         assert_eq!(metadata_fingerprint(&timeline.store), baseline);
         timeline.task_mut(id).title = "改名".into();
@@ -4828,7 +5090,8 @@ mod tests {
     #[test]
     fn automatic_ai_and_custom_programs_create_separate_sessions_and_switch_off() {
         let mut timeline = TaskTimeline::default();
-        assert!(timeline.automatic_recording_enabled());
+        assert!(!timeline.automatic_recording_enabled());
+        assert!(timeline.set_automatic_recording(true, 0));
         let mut ai = row(100, 10, 1000, 0);
         ai.name = "Claude.exe".into();
         let mut custom = row(200, 20, 1100, 0);
@@ -6154,7 +6417,7 @@ mod tests {
         std::fs::write(
             &path,
             serde_json::to_vec_pretty(&serde_json::json!({
-                "version": 2,
+                "version": 1,
                 "nextId": 3,
                 "tasks": [
                     {"id": 1, "title": "任务 5", "kind": "ai", "status": "interrupted",
@@ -6380,5 +6643,242 @@ mod tests {
             .iter()
             .find(|t| t.origin == TaskOrigin::Automatic);
         assert!(task.is_some(), "自定义监控程序命中厂商 IP 应被归因");
+    }
+
+    #[test]
+    fn v2_store_without_integrity_is_rejected_and_preserved() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-task-v2-no-integrity-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let now = now_ms();
+        // 删掉 integrity 字段的 v2 文件：不能因为看起来像旧格式而被接受。
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2,
+                "nextId": 4,
+                "tasks": [{
+                    "id": 3,
+                    "title": "真实工作",
+                    "kind": "manual",
+                    "status": "ended",
+                    "startedAt": now - 10_000,
+                    "endedAt": now
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = TaskTimeline::load(path.clone());
+        assert!(
+            loaded.store.tasks.is_empty(),
+            "缺少完整性块的 v2 存储必须被拒绝"
+        );
+        assert!(
+            std::fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("tasks.corrupt-")
+            }),
+            "被拒绝的文件应保留为损坏副本"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn key_unavailable_and_missing_integrity_fail_closed() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let store = TaskStore {
+            version: TASK_STORE_VERSION,
+            ..TaskStore::default()
+        };
+        let unsigned = serde_json::to_vec(&store).unwrap();
+        let block = integrity::seal(&unsigned, &"0".repeat(64), now_ms(), &key);
+        let bytes = assemble_store_file(&unsigned, &block).unwrap();
+        let expected = integrity::public_key_hex(&key);
+
+        let mut parsed: TaskStore = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            store_integrity_status(&mut parsed, &bytes, Some(&expected), false),
+            IntegrityStatus::Valid
+        );
+        // 密钥损坏或读取失败：不能跳过公钥固定，必须判为篡改。
+        let mut parsed: TaskStore = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            store_integrity_status(&mut parsed, &bytes, None, true),
+            IntegrityStatus::Tampered
+        );
+        // 空完整性块同样不能退化为 Legacy。
+        let empty_block = IntegrityBlock::default();
+        let mut parsed: TaskStore = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            store_integrity_status(&mut parsed, &bytes, None, false),
+            IntegrityStatus::Valid
+        );
+        parsed.integrity = Some(empty_block);
+        assert_eq!(
+            store_integrity_status(&mut parsed, &bytes, None, false),
+            IntegrityStatus::Tampered
+        );
+        // v2 缺完整性块为篡改；v1 缺块仍按旧格式接受。
+        let mut v2 = TaskStore {
+            version: TASK_STORE_VERSION,
+            ..TaskStore::default()
+        };
+        let v2_bytes = serde_json::to_vec(&v2).unwrap();
+        assert_eq!(
+            store_integrity_status(&mut v2, &v2_bytes, None, false),
+            IntegrityStatus::Tampered
+        );
+        v2.version = 1;
+        let v1_bytes = serde_json::to_vec(&v2).unwrap();
+        assert_eq!(
+            store_integrity_status(&mut v2, &v1_bytes, None, false),
+            IntegrityStatus::Legacy
+        );
+    }
+
+    #[test]
+    fn unsigned_latest_curve_chunk_is_rejected() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-task-unsigned-curve-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let curves = dir.join("tasks-curves");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(710, base).unwrap();
+        timeline.start(
+            Some("未签名曲线".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.observe(&snapshot(base, vec![row(710, 10, base, 0)], 40.0));
+        timeline.observe(&snapshot(base + 1000, vec![row(710, 10, base, 1000)], 40.0));
+        timeline.save_now().unwrap();
+        drop(timeline);
+
+        let chunk_path = curves.join(machine_file_name(0));
+        let mut chunk: TaskCurveChunk =
+            serde_json::from_slice(&std::fs::read(&chunk_path).unwrap()).unwrap();
+        chunk.integrity = None;
+        std::fs::write(&chunk_path, serde_json::to_vec(&chunk).unwrap()).unwrap();
+
+        let loaded = TaskTimeline::load(path.clone());
+        assert!(
+            loaded.store.machine_samples.is_empty(),
+            "最新曲线分片缺少签名时必须拒绝整条曲线"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn poisoned_save_result_slot_does_not_block_or_drop_saves() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-task-poisoned-slot-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(730, base).unwrap();
+        timeline.start(
+            Some("锁中毒".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.save_now().unwrap();
+        let slot = timeline.save_result.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _guard = slot.lock().unwrap();
+            panic!("poison the save result slot");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(timeline.save_result.is_poisoned());
+
+        timeline.request_save();
+        timeline.wait_for_save();
+        let loaded = TaskTimeline::load(path.clone());
+        assert!(
+            loaded.store.tasks.iter().any(|task| task.title == "锁中毒"),
+            "结果槽锁中毒后仍应正常写盘并应用保存结果"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn damaged_key_rejects_signed_store_and_blocks_unsigned_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "argus-task-damaged-key-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.json");
+        let base = now_ms();
+        let mut timeline = TaskTimeline::load(path.clone());
+        let identity = ProcessInstance::new(720, base).unwrap();
+        timeline.start(
+            Some("密钥损坏".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![identity],
+            base,
+        );
+        timeline.save_now().unwrap();
+        drop(timeline);
+
+        let key_path = key_path_for(&path);
+        std::fs::remove_file(&key_path).unwrap();
+        // 用目录占住密钥路径，读取密钥必然失败。
+        std::fs::create_dir(&key_path).unwrap();
+
+        let loaded = TaskTimeline::load(path.clone());
+        assert!(
+            loaded.store.tasks.is_empty(),
+            "密钥读取失败时已签名存储必须按篡改处理"
+        );
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("tasks.corrupt-")
+        }));
+
+        let mut fresh = TaskTimeline::load(path.clone());
+        fresh.start(
+            Some("不可写".into()),
+            "任务",
+            "阶段",
+            TaskKind::Manual,
+            vec![],
+            base,
+        );
+        assert!(
+            fresh.save_now().is_err(),
+            "密钥不可用时保存必须失败，不能写出未签名数据"
+        );
+        assert!(!path.exists(), "保存失败时不应生成未签名的 tasks.json");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

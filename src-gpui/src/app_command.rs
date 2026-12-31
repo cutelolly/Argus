@@ -2263,7 +2263,8 @@ mod tests {
                 samples: vec![argus_app::tasks_timeline::TaskResourceSample {
                     at: 1000,
                     ..Default::default()
-                }],
+                }]
+                .into(),
             }],
         );
         let encoded = serde_json::to_value(&reply).unwrap();
