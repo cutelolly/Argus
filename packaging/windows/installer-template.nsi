@@ -159,7 +159,7 @@ Page custom ArgusPageMain ArgusPageMainLeave
 ; 2. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE StartMenuPagePre
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
@@ -588,9 +588,12 @@ Function Skip
   Abort
 FunctionEnd
 
-Function SkipIfPassive
+!if "${STARTMENUFOLDER}" != ""
+; 开始菜单页前置：被动（静默）安装时跳过该页，与 !else 分支的 Skip 行为一致
+Function StartMenuPagePre
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd
+!endif
 
 Function CreateOrUpdateStartMenuShortcut
   ; We used to use product name as MAINBINARYNAME
